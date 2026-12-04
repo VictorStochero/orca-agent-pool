@@ -766,3 +766,22 @@ test('fila.ram_min: RAM que não sobe estoura a espera com 75 e libera a vaga da
   assert.deepEqual(eventos, ['aguardando', 'aguardando_ram', 'ocupada _teto'])
   assert.deepEqual(listarTestes(p), [])
 })
+
+test('fila.ram_min: com o teto cheio a RAM não é lida', async () => {
+  const p = paths(tmp())
+  ocupar(p.fila, '_teto', 1, process.pid, { inicio: 1, filho: { pid: process.pid, inicio: 1 } })
+  let leituras = 0
+  const code = await rodarNaFila({
+    dir: tmp(),
+    comando: sai(0),
+    config: cfg({ teto: 1, ramMinGb: 4, esperaMaxS: 2 }),
+    p,
+    env: {},
+    ramLivre: async () => {
+      leituras++
+      return 100
+    },
+    ...relogio(),
+  })
+  assert.equal([code, leituras].join(), '75,0')
+})

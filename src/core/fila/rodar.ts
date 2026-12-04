@@ -12,7 +12,7 @@ import { aquecerOrfaos } from './orfao.ts'
 import { comLimpezaDeBancos, limitarProcessos } from './processos.ts'
 import { chaveFila, detectarRecurso, nomeProjeto } from './recurso.ts'
 import { acompanharSaida } from './saida.ts'
-import { iniciadosRecentes, limparTravasMortas, soltarVaga, TETO, tomarVaga } from './travas.ts'
+import { iniciadosRecentes, limparTravasMortas, soltarVaga, TETO, temVagaLivre, tomarVaga } from './travas.ts'
 
 const POLL_MS = 250
 const GRAVAR_SAIDA_MS = 1000
@@ -139,6 +139,8 @@ export async function rodarNaFila(o: OpcoesRodar): Promise<number> {
   async function faltaRam(): Promise<{ livre: number; minimo: number } | null> {
     const minimo = atual.ramMinGb ?? 0
     if (!(minimo > 0)) return null
+    // Teto cheio: a vaga não sai de qualquer jeito, e a leitura da RAM (orca diagnostics) é cara.
+    if (!temVagaLivre(baseTeto, atual.teto, vivoPadrao, o.orfao)) return null
     if (!leitura || agora() - leitura.em >= RAM_CACHE_MS) leitura = { em: agora(), livre: await lerRam() }
     const { livre } = leitura
     if (livre === null) return null
