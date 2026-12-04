@@ -261,3 +261,19 @@ test('fila.sem_saida_min: 0 a 1440, padrão 5, config antiga sem a chave lê o p
     fim()
   }
 })
+
+test('fila.ram_min: GB decimal de 0 a 1024, padrão 0, config antiga sem a chave segue válida', () => {
+  assert.equal(PADRAO.fila.ramMinGb, 0)
+  assert.equal(aplicar(PADRAO, { 'fila.ram_min': '3.5' }).fila.ramMinGb, 3.5)
+  assert.equal(aplicar(PADRAO, { 'fila.ram_min': '1024' }).fila.ramMinGb, 1024)
+  for (const v of ['-1', '1025', 'abc', '2,5', '']) recusa(() => aplicar(PADRAO, { 'fila.ram_min': v }), 'valor_invalido')
+  const { p, fim } = casa()
+  try {
+    mkdirSync(p.raiz, { recursive: true })
+    const { ramMinGb: _, ...filaAntiga } = PADRAO.fila
+    writeFileSync(p.config, JSON.stringify({ ...PADRAO, fila: filaAntiga }))
+    assert.equal(carregar(p).fila.ramMinGb ?? 0, 0)
+  } finally {
+    fim()
+  }
+})

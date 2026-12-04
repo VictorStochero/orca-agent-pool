@@ -81,7 +81,7 @@ export type Conta = {
   ativo: boolean
 }
 
-export type ItemFila = 'modo' | 'vagas' | 'vagas_projeto' | 'teto' | 'processos' | 'sem_saida_min' | 'limpar_bancos'
+export type ItemFila = 'modo' | 'vagas' | 'vagas_projeto' | 'teto' | 'processos' | 'sem_saida_min' | 'ram_min' | 'limpar_bancos'
 
 /** Problema que o usuário precisa resolver: o worker manda código e dados, o painel monta a frase no idioma; `acao` é o comando para copiar. */
 export type Alerta = {

@@ -49,6 +49,7 @@ test('importarLegado do agentes.conf (fixture) reproduz contas, ordem, comando, 
     processos: 6,
     esperaMaxS: 300,
     semSaidaMin: 5,
+    ramMinGb: 0,
     limparBancos: false,
   })
   assert.deepEqual(validar(c), [])

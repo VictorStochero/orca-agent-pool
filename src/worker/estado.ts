@@ -127,6 +127,7 @@ export async function montarEstado(p: Paths, c: Config, erroConfig: string | nul
     teto: f.teto,
     processos: f.processos,
     sem_saida_min: semSaidaMin ?? 0,
+    ram_min: f.ramMinGb ?? 0,
     limpar_bancos: f.limparBancos ? 'sim' : 'nao',
   }
   return {

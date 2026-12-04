@@ -110,6 +110,7 @@ Everything is editable in the panel, except `fila.espera_max_s`, which is set on
 | `fila.processos` | 1–64 (8) | parallel processes passed to the runner; also a cap on the parallelism flags an agent passes itself |
 | `fila.espera_max_s` | 1–86400 (300) | seconds a test waits for a slot before giving up with exit code 75 (`config set` only, no panel field) |
 | `fila.sem_saida_min` | 0–1440 (5) | minutes a running test may print nothing before the panel warns; 0 turns the warning off |
+| `fila.ram_min` | GB (0 = off) | free memory a test needs before taking the machine cap slot; each test started less than 60 s ago counts as one more minimum already taken; an inconclusive reading does not block, and the wait counts toward `fila.espera_max_s` (exit code 75) |
 | `fila.limpar_bancos` | `sim` · `nao` (`nao`) | add `--drop-databases` to a parallel `artisan test` (`--parallel` or `-p`), so Laravel drops the `<database>_test_N` copies |
 | `pool.teto` | 0–99 (0 = no cap) | workers at once on the machine |
 | `pool.ram_min` | GB (0 = off) | free memory needed to reserve a new slot |

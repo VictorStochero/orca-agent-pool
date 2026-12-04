@@ -8,7 +8,7 @@ import { t } from './textos'
 /** Linhas abertas da tabela (várias ao mesmo tempo; clicar de novo recolhe). */
 const abertasTrava = atom<string[]>([])
 
-const ITENS_FILA: ItemFila[] = ['modo', 'vagas', 'vagas_projeto', 'teto', 'processos', 'sem_saida_min', 'limpar_bancos']
+const ITENS_FILA: ItemFila[] = ['modo', 'vagas', 'vagas_projeto', 'teto', 'processos', 'sem_saida_min', 'ram_min', 'limpar_bancos']
 
 export const camposFila = (e: Estado): Campo[] =>
   ITENS_FILA.map(i => ({
@@ -145,7 +145,7 @@ function CampoFila({ item, e }: { item: Exclude<ItemFila, 'modo'>; e: Estado }) 
 
 /** Campos que valem no modo: por projeto usa só vagas_projeto; global e por banco (testes sem banco) usam vagas. */
 export function camposDoModo(modo: string): Exclude<ItemFila, 'modo' | 'limpar_bancos'>[] {
-  return [modo === 'projeto' ? 'vagas_projeto' : 'vagas', 'teto', 'processos', 'sem_saida_min']
+  return [modo === 'projeto' ? 'vagas_projeto' : 'vagas', 'teto', 'processos', 'sem_saida_min', 'ram_min']
 }
 
 export function ConfigFila({ e }: { e: Estado }) {

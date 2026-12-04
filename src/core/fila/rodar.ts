@@ -3,7 +3,8 @@ import { constants } from 'node:os'
 import { join } from 'node:path'
 import { lancar, separarAtribuicoes } from '../executavel.ts'
 import type { Paths } from '../paths.ts'
-import type { ConfigFila } from '../tipos.ts'
+import { ramLivreGb } from '../pool/memoria.ts'
+import type { ConfigFila, OrcaCli } from '../tipos.ts'
 import { anotar, esperar, type InfoTrava, publicar, removerMelhorEsforco, vivoPadrao } from '../trava.ts'
 import { detectarExecutor, type Executor } from './executores.ts'
 import { contarListagem, planoDeListagem } from './listagem.ts'
@@ -11,17 +12,20 @@ import { aquecerOrfaos } from './orfao.ts'
 import { comLimpezaDeBancos, limitarProcessos } from './processos.ts'
 import { chaveFila, detectarRecurso, nomeProjeto } from './recurso.ts'
 import { acompanharSaida } from './saida.ts'
-import { limparTravasMortas, soltarVaga, TETO, tomarVaga } from './travas.ts'
+import { iniciadosRecentes, limparTravasMortas, soltarVaga, TETO, tomarVaga } from './travas.ts'
 
 const POLL_MS = 250
 const GRAVAR_SAIDA_MS = 1000
 const DRENAR_SAIDA_MS = 500
+const RAM_CACHE_MS = 2000
+const RECENTE_MS = 60_000
 const LISTAGEM_MAX_MS = 120_000
 const LISTAGEM_MAX_BYTES = 20 * 1024 * 1024
 
 /** Avisos da fila como código + dados; quem exibe (CLI) traduz. */
 export type EventoFila =
   | { codigo: 'aguardando'; fila: string }
+  | { codigo: 'aguardando_ram'; livre: number; minimo: number }
   | { codigo: 'ocupada'; fila: string }
   | { codigo: 'sem_stack' }
   | { codigo: 'falha_inicio'; comando: string; erro: string }
@@ -41,6 +45,10 @@ export type OpcoesRodar = {
   aquecer?: () => Promise<void>
   /** Relê vagas e teto a cada volta da espera (a chave e o modo do início ficam); padrão: `config`, sem reler. */
   lerConfig?: () => ConfigFila
+  /** Orca para ler a RAM livre quando `fila.ram_min` > 0; sem ele (e sem `ramLivre`) o portão não bloqueia. */
+  orca?: OrcaCli
+  /** GB livres (null = inconclusivo); padrão: `ramLivreGb(orca)`. Os testes injetam um falso. */
+  ramLivre?: () => Promise<number | null>
   /** Comando que lista os testes (total da barra de progresso); padrão: `planoDeListagem`. Os testes trocam para não chamar php de verdade. */
   listagem?: (comando: string[]) => string[] | null
 }
@@ -125,19 +133,34 @@ export async function rodarNaFila(o: OpcoesRodar): Promise<number> {
   process.on('SIGTERM', aoSinal)
 
   const limite = agora() + config.esperaMaxS * 1000
-  /** Pega uma vaga em `dir` esperando a vez; null se o tempo estourar ou vier sinal. */
-  async function pegar(dir: string, n: () => number, nome: string): Promise<number | null> {
+  const lerRam = o.ramLivre ?? (o.orca ? () => ramLivreGb(o.orca!) : async () => null)
+  let leitura: { em: number; livre: number | null } | null = null
+  /** Bloqueio por RAM (null = livre para seguir): a livre, descontado o mínimo de cada teste iniciado há menos de 60 s, precisa cobrir o mínimo. */
+  async function faltaRam(): Promise<{ livre: number; minimo: number } | null> {
+    const minimo = atual.ramMinGb ?? 0
+    if (!(minimo > 0)) return null
+    if (!leitura || agora() - leitura.em >= RAM_CACHE_MS) leitura = { em: agora(), livre: await lerRam() }
+    const { livre } = leitura
+    if (livre === null) return null
+    const recentes = iniciadosRecentes(p, agora(), RECENTE_MS, vivoPadrao, o.orfao)
+    return livre - minimo * recentes >= minimo ? null : { livre, minimo }
+  }
+
+  /** Pega uma vaga em `dir` esperando a vez (e a RAM, se `comRam`); null se o tempo estourar ou vier sinal. */
+  async function pegar(dir: string, n: () => number, nome: string, comRam = false): Promise<number | null> {
     let avisou = false
+    let avisouRam = false
     let publicado: string | null = null
     try {
       for (;;) {
         // O sinal é conferido depois da última espera antes do tomarVaga (o aquecimento; o dormir fecha a volta
         // anterior), senão a vaga que abre lança o teste de um agente já interrompido.
         await aquecer()
-        if (sinal) return null
         reler()
+        const ram = comRam ? await faltaRam() : null
+        if (sinal) return null
         const i = info(nome)
-        const vaga = tomarVaga(dir, n(), i, vivoPadrao, o.orfao)
+        const vaga = ram ? null : tomarVaga(dir, n(), i, vivoPadrao, o.orfao)
         if (vaga !== null) return vaga
         if (agora() >= limite) return null
         if (!avisou) {
@@ -146,6 +169,10 @@ export async function rodarNaFila(o: OpcoesRodar): Promise<number> {
           avisar({ codigo: 'aguardando', fila: nome })
           avisou = true
         } else if (i.comando !== publicado) anotar(dirEspera, { comando: i.comando })
+        if (ram && !avisouRam) {
+          avisar({ codigo: 'aguardando_ram', ...ram })
+          avisouRam = true
+        }
         publicado = i.comando
         await dormir(POLL_MS)
       }
@@ -159,7 +186,7 @@ export async function rodarNaFila(o: OpcoesRodar): Promise<number> {
   let vagaTeto: number | null = null
   try {
     vagaFila = await pegar(base, () => vagasDe(atual), chave)
-    if (vagaFila !== null) vagaTeto = await pegar(baseTeto, () => atual.teto, TETO)
+    if (vagaFila !== null) vagaTeto = await pegar(baseTeto, () => atual.teto, TETO, true)
     if (vagaFila === null || vagaTeto === null) {
       if (sinal) return 128 + (constants.signals[sinal] ?? 0)
       avisar({ codigo: 'ocupada', fila: vagaFila === null ? chave : TETO })

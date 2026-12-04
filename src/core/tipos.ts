@@ -26,6 +26,8 @@ export type ConfigFila = {
   esperaMaxS: number
   /** Minutos sem saída do teste em execução até o aviso `teste_sem_saida`; 0 desliga. */
   semSaidaMin?: number
+  /** GB livres que a fila exige antes de pegar a vaga do teto; 0 ou ausente desliga. */
+  ramMinGb?: number
   /** Apaga os bancos `<base>_test_N` depois de `artisan test --parallel`; ausente = desligado, até o usuário ligar. */
   limparBancos?: boolean
 }

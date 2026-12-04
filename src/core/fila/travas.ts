@@ -57,6 +57,25 @@ export function tomarVaga(
   return null
 }
 
+/** Testes da máquina que seguraram o teto há menos de `janelaMs`: ainda crescendo, a RAM livre não os reflete. */
+export function iniciadosRecentes(
+  p: Paths,
+  agora: number,
+  janelaMs: number,
+  vivo: (pid: number) => boolean = vivoPadrao,
+  orfao: (f: Filho) => boolean = orfaoEmCache,
+): number {
+  const base = join(p.fila, TETO)
+  let n = 0
+  for (const v of pastas(base)) {
+    const info = lerInfo(join(base, v))
+    // Sem `filho` o teste acabou de pegar o teto e está prestes a lançar.
+    const inicio = info?.filho?.inicio ?? info?.inicio
+    if (info && inicio !== undefined && agora - inicio < janelaMs && travaViva(info, vivo, orfao)) n++
+  }
+  return n
+}
+
 export function soltarVaga(base: string, vaga: number): void {
   retirar(join(base, String(vaga)))
 }

@@ -20,7 +20,17 @@ export class ErroConfig extends Error {
 export const PADRAO: Config = {
   versao: 1,
   pool: { teto: 0, ramMinGb: 0, escolha: 'ritmo', contas: [] },
-  fila: { modo: 'banco', vagas: 2, vagasPorProjeto: 1, teto: 3, processos: 8, esperaMaxS: 300, semSaidaMin: 5, limparBancos: false },
+  fila: {
+    modo: 'banco',
+    vagas: 2,
+    vagasPorProjeto: 1,
+    teto: 3,
+    processos: 8,
+    esperaMaxS: 300,
+    semSaidaMin: 5,
+    ramMinGb: 0,
+    limparBancos: false,
+  },
 }
 
 export const NOME = /^[a-z0-9_-]{1,32}$/
@@ -65,6 +75,7 @@ export function validar(c: Config): ErroValidacao[] {
     if (campo === 'semSaidaMin' && c.fila[campo] === undefined) continue
     if (!naFaixa(c.fila[campo], min, max)) ruim(chave)
   }
+  if (c.fila.ramMinGb !== undefined && !naFaixa(c.fila.ramMinGb, 0, 1024, false)) ruim('fila.ram_min')
   if (c.fila.limparBancos !== undefined && typeof c.fila.limparBancos !== 'boolean') ruim('fila.limpar_bancos')
   if (c.pool.ignoradas !== undefined && (!Array.isArray(c.pool.ignoradas) || c.pool.ignoradas.some(n => typeof n !== 'string')))
     ruim('pool.ignoradas')
