@@ -81,6 +81,7 @@ export function aplicar(c: Config, mudancas: Record<string, string>): Config {
     if (Object.hasOwn(FILA_INT, chave)) nova.fila[FILA_INT[chave][0]] = inteiroDe(v) as never
     else if (chave === 'fila.modo') nova.fila.modo = modoDeFila(v) as Config['fila']['modo']
     else if (chave === 'fila.limpar_bancos') nova.fila.limparBancos = simNao(v)
+    else if (chave === 'fila.ram_min') nova.fila.ramMinGb = /^[0-9]+(\.[0-9]+)?$/.test(v) ? +v : Number.NaN
     else if (chave === 'pool.teto') nova.pool.teto = inteiroDe(v)
     else if (chave === 'pool.ram_min') nova.pool.ramMinGb = /^[0-9]+(\.[0-9]+)?$/.test(v) ? +v : Number.NaN
     else if (chave === 'pool.escolha') nova.pool.escolha = v as 'ritmo' | 'ordem'

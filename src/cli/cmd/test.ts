@@ -17,6 +17,7 @@ export async function test(ctx: Ctx, args: string[]): Promise<number> {
     config: carregar(p).fila,
     lerConfig: () => carregar(p).fila,
     p,
+    orca: ctx.orca,
     env: ctx.env,
     avisar: e => ctx.err(t.avisoFila(e)),
   })

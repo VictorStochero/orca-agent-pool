@@ -210,7 +210,7 @@ for (const [locale, fila, pool, config, imposicao, remover, reinstalar, ausencia
     await view.toggle({ label: config })
     await view.select({ label: t.configuracoes.assuntos }, 'fila')
     const campo = (k: 'vagas' | 'vagas_projeto') => view!.find({ type: 'Input', label: t.fila.campos[k] })
-    const sempre = [t.fila.campos.teto, t.fila.campos.processos, t.fila.campos.sem_saida_min]
+    const sempre = [t.fila.campos.teto, t.fila.campos.processos, t.fila.campos.sem_saida_min, t.fila.campos.ram_min]
     const temSempre = () => sempre.every(l => view!.find({ type: 'Input', label: l }))
     assert.ok(campo('vagas') && !campo('vagas_projeto') && temSempre())
     await view.select({ label: `${t.fila.campos.modo}: ${t.fila.modos.projeto}` }, 'projeto')
@@ -294,6 +294,16 @@ for (const [locale, fila, pool, config, imposicao, remover, reinstalar, ausencia
       t.alertas.teste_sem_saida(123, 'marco1', 7),
       locale === 'en' ? /no output for 7 min \(pid 123\) in marco1/ : /sem saída há 7 min \(pid 123\) em marco1/,
     )
+  })
+
+  test(`${locale}: configurações da fila têm o campo ram_min e gravam fila.ram_min`, async () => {
+    const gravados: unknown[] = []
+    view = await mount(panel, { locale, host: hostCom(gravados) })
+    await view.toggle({ label: config })
+    await view.select({ label: t.configuracoes.assuntos }, 'fila')
+    await view.type({ label: t.fila.campos.ram_min }, '2.5', { replace: true })
+    await view.press({ type: 'Button', text: t.salvar })
+    assert.deepEqual(gravados, [{ 'fila.ram_min': '2.5' }])
   })
 
   test(`${locale}: pool identifica conta desativada`, async () => {

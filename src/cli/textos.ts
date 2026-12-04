@@ -69,6 +69,8 @@ códigos: 0 ok, 2 uso inválido, 75 sem vaga ou espera esgotada`,
     switch (ev.codigo) {
       case 'aguardando':
         return `Aguardando fila ${ev.fila}`
+      case 'aguardando_ram':
+        return `Aguardando RAM livre: ${ev.livre.toFixed(1)} GB (mínimo ${ev.minimo} GB, fila.ram_min)`
       case 'ocupada':
         return `FILA OCUPADA — ${ev.fila} — rode de novo`
       case 'sem_stack':
@@ -142,6 +144,8 @@ exit codes: 0 ok, 2 invalid usage, 75 no slot or wait timed out`,
     switch (ev.codigo) {
       case 'aguardando':
         return `Waiting for queue ${ev.fila}`
+      case 'aguardando_ram':
+        return `Waiting for free RAM: ${ev.livre.toFixed(1)} GB (minimum ${ev.minimo} GB, fila.ram_min)`
       case 'ocupada':
         return `QUEUE BUSY — ${ev.fila} — run again`
       case 'sem_stack':

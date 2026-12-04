@@ -54,6 +54,7 @@ export const estadoExemplo: Estado = {
       teto: 5,
       processos: 8,
       sem_saida_min: 5,
+      ram_min: 0,
       limpar_bancos: 'nao',
     },
   },

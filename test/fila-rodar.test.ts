@@ -671,3 +671,117 @@ test('a saída da listagem nunca vai ao stdout do pai', async () => {
   assert.ok(escritos.some(e => e.includes('x')))
   assert.ok(!escritos.some(e => e.includes('SEGREDO_DA_LISTAGEM')))
 })
+
+test('fila.ram_min: 0 não consulta a RAM; abaixo do mínimo espera e libera quando sobe', async () => {
+  let leituras = 0
+  const desligado = await rodarNaFila({
+    dir: tmp(),
+    comando: sai(0),
+    config: cfg(),
+    p: paths(tmp()),
+    env: {},
+    ramLivre: async () => {
+      leituras++
+      return 0
+    },
+    ...relogio(),
+  })
+  assert.equal([desligado, leituras].join(), '0,0')
+
+  const r = relogio()
+  const eventos: string[] = []
+  const code = await rodarNaFila({
+    dir: tmp(),
+    comando: sai(0),
+    config: cfg({ ramMinGb: 4 }),
+    p: paths(tmp()),
+    env: {},
+    ramLivre: async () => (r.agora() < 1_005_000 ? 1.5 : 10),
+    avisar: e => eventos.push(e.codigo === 'aguardando_ram' ? `ram ${e.livre}/${e.minimo}` : e.codigo),
+    ...r,
+  })
+  assert.equal(code, 0)
+  assert.deepEqual(eventos, ['aguardando', 'ram 1.5/4']) // um aviso só, mesmo com várias voltas
+})
+
+test('fila.ram_min: a leitura da RAM é reaproveitada por 2 s', async () => {
+  const r = relogio()
+  let leituras = 0
+  await rodarNaFila({
+    dir: tmp(),
+    comando: sai(0),
+    config: cfg({ ramMinGb: 4, esperaMaxS: 5 }),
+    p: paths(tmp()),
+    env: {},
+    ramLivre: async () => {
+      leituras++
+      return 1
+    },
+    ...r,
+  })
+  assert.equal(leituras, 3) // 5 s de espera, uma leitura a cada 2 s
+})
+
+test('fila.ram_min: teste iniciado há menos de 60 s desconta o mínimo', async () => {
+  const p = paths(tmp())
+  const r = relogio()
+  ocupar(p.fila, '_teto', 1, process.pid, { inicio: r.agora() - 10_000, filho: { pid: process.pid, inicio: r.agora() - 10_000 } })
+  const c = cfg({ ramMinGb: 4, esperaMaxS: 2 })
+  // 6 GB livres cobririam o mínimo, mas o teste recente já reserva 4: sobram 2 < 4.
+  assert.equal(await rodarNaFila({ dir: tmp(), comando: sai(0), config: c, p, env: {}, ramLivre: async () => 6, ...r }), 75)
+  // 8 GB: 8 - 4 >= 4.
+  assert.equal(await rodarNaFila({ dir: tmp(), comando: sai(0), config: c, p, env: {}, ramLivre: async () => 8, ...relogio() }), 0)
+})
+
+test('fila.ram_min: teste iniciado há 60 s ou mais não desconta', async () => {
+  const p = paths(tmp())
+  const r = relogio()
+  ocupar(p.fila, '_teto', 1, process.pid, { inicio: r.agora() - 70_000, filho: { pid: process.pid, inicio: r.agora() - 70_000 } })
+  const c = cfg({ ramMinGb: 4, esperaMaxS: 2 })
+  assert.equal(await rodarNaFila({ dir: tmp(), comando: sai(0), config: c, p, env: {}, ramLivre: async () => 6, ...r }), 0)
+})
+
+test('fila.ram_min: leitura inconclusiva (null) não bloqueia', async () => {
+  const c = cfg({ ramMinGb: 4, esperaMaxS: 2 })
+  assert.equal(
+    await rodarNaFila({ dir: tmp(), comando: sai(0), config: c, p: paths(tmp()), env: {}, ramLivre: async () => null, ...relogio() }),
+    0,
+  )
+})
+
+test('fila.ram_min: RAM que não sobe estoura a espera com 75 e libera a vaga da fila', async () => {
+  const p = paths(tmp())
+  const eventos: string[] = []
+  const code = await rodarNaFila({
+    dir: tmp(),
+    comando: sai(0),
+    config: cfg({ ramMinGb: 4, esperaMaxS: 2 }),
+    p,
+    env: {},
+    ramLivre: async () => 1,
+    avisar: e => eventos.push(e.codigo === 'ocupada' ? `ocupada ${e.fila}` : e.codigo),
+    ...relogio(),
+  })
+  assert.equal(code, 75)
+  assert.deepEqual(eventos, ['aguardando', 'aguardando_ram', 'ocupada _teto'])
+  assert.deepEqual(listarTestes(p), [])
+})
+
+test('fila.ram_min: com o teto cheio a RAM não é lida', async () => {
+  const p = paths(tmp())
+  ocupar(p.fila, '_teto', 1, process.pid, { inicio: 1, filho: { pid: process.pid, inicio: 1 } })
+  let leituras = 0
+  const code = await rodarNaFila({
+    dir: tmp(),
+    comando: sai(0),
+    config: cfg({ teto: 1, ramMinGb: 4, esperaMaxS: 2 }),
+    p,
+    env: {},
+    ramLivre: async () => {
+      leituras++
+      return 100
+    },
+    ...relogio(),
+  })
+  assert.equal([code, leituras].join(), '75,0')
+})
