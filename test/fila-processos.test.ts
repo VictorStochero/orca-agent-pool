@@ -131,12 +131,35 @@ describe('comLimpezaDeBancos', () => {
       'docker compose -p wt exec app php artisan test --parallel --drop-databases',
     )
   })
+  it('move para logo depois de --parallel a flag que veio depois de --processes (o Collision a ignoraria)', () => {
+    assert.equal(
+      com('php artisan test --parallel --processes=8 --drop-databases x'),
+      'php artisan test --parallel --drop-databases --processes=8 x',
+    )
+    assert.equal(com('php artisan test -p --processes=8 --drop-databases'), 'php artisan test -p --drop-databases --processes=8')
+  })
+  it('--recreate-databases e --without-databases também ficam depois de --parallel, sem duplicar', () => {
+    assert.equal(
+      com('php artisan test --parallel --processes=8 --recreate-databases --drop-databases --drop-databases'),
+      'php artisan test --parallel --recreate-databases --drop-databases --processes=8',
+    )
+    assert.equal(
+      com('php artisan test --parallel --processes=8 --without-databases'),
+      'php artisan test --parallel --without-databases --processes=8',
+    )
+  })
   it('-p de invólucro não conta', () => {
     const c = 'docker compose -p wt exec app php artisan test'
     assert.equal(com(c), c)
   })
   it('não mexe em teste sem paralelismo, fora do Laravel ou já com a flag', () => {
-    for (const c of ['php artisan test', 'pytest -n 4', 'php artisan test --parallel --drop-databases']) assert.equal(com(c), c)
+    for (const c of [
+      'php artisan test',
+      'pytest -n 4',
+      'php artisan test --parallel --drop-databases',
+      'php artisan test --drop-databases x',
+    ])
+      assert.equal(com(c), c)
   })
 })
 

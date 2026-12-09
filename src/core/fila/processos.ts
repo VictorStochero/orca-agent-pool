@@ -104,10 +104,19 @@ function indiceParalelo(comando: string[]): number {
   return i < 0 ? -1 : programa + i
 }
 
-/** `artisan test` paralelo apaga os bancos `<base>_test_N` ao fim com `--drop-databases` (exige Laravel 9+). */
+const FLAGS_DE_BANCO = ['--drop-databases', '--recreate-databases', '--without-databases']
+
+/**
+ * `artisan test` paralelo apaga os bancos `<base>_test_N` ao fim com `--drop-databases` (exige Laravel 9+).
+ * As flags de banco ficam logo depois de `--parallel`: o Collision ignora o que vem depois de `--processes`.
+ */
 export function comLimpezaDeBancos(comando: string[]): string[] {
   if (!ehArtisanTest(comando)) return comando
   const paralelo = indiceParalelo(comando)
-  if (paralelo < 0 || comando.includes('--drop-databases')) return comando
-  return [...comando.slice(0, paralelo + 1), '--drop-databases', ...comando.slice(paralelo + 1)]
+  if (paralelo < 0) return comando
+  const existentes = comando.filter(a => FLAGS_DE_BANCO.includes(a))
+  const flags = [...new Set(existentes.length ? existentes : ['--drop-databases'])]
+  const demais = comando.filter(a => !FLAGS_DE_BANCO.includes(a))
+  const pos = paralelo - comando.slice(0, paralelo).filter(a => FLAGS_DE_BANCO.includes(a)).length
+  return [...demais.slice(0, pos + 1), ...flags, ...demais.slice(pos + 1)]
 }
