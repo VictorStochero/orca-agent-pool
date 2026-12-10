@@ -8,6 +8,7 @@ export type SaidaTeste = NonNullable<InfoTrava['saida']>
 const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]/g
 const PHPUNIT = /(\d+)\s*\/\s*(\d+)\s*\(\s*(\d+)%\)\s*$/
 const PYTEST = /\[\s*(\d+)%\]\s*$/
+const TEAMCITY = /^##teamcity\[(testFinished|testFailed|testIgnored)\s/
 const MAX_LINHA = 200
 // Linha feita só dos símbolos de progresso do PHPUnit/Pest compacto (com espaços).
 const SIMBOLOS = /^[.⨯✓!sSEFIRWDN\s-]+$/
@@ -28,6 +29,14 @@ function contarSimbolos(texto: string): Contagem | null {
     else if (FALHOU.has(ch)) c.falhou++
   }
   return c
+}
+
+/** `--teamcity`: todo teste fecha com testFinished; testFailed/testIgnored vêm antes dele e tiram o teste de "passou". */
+function contarTeamcity(linha: string): Contagem | null {
+  const m = TEAMCITY.exec(linha)?.[1]
+  if (m === 'testFinished') return { passou: 1, falhou: 0, feitos: 1 }
+  if (m === 'testFailed') return { passou: -1, falhou: 1, feitos: 0 }
+  return m ? { passou: -1, falhou: 0, feitos: 0 } : null
 }
 
 /** Marca por teste no começo da linha (Pest/Collision, vitest/jest): ✓ ✔ passou; ⨯ × ✕ ✗ falhou. */
@@ -64,7 +73,7 @@ export function acompanharSaida(agora: () => number) {
       ;[s.feitos, s.total, s.pct] = [Number(ph[1]), Number(ph[2]), Number(ph[3])]
       acc = somar(acc, contarSimbolos(l.slice(0, ph.index)))
     } else if (py) s.pct = Number(py[1])
-    else acc = somar(acc, simbolos ?? contarMarca(l))
+    else acc = somar(acc, simbolos ?? contarMarca(l) ?? contarTeamcity(l))
     if (s.total === null && acc.feitos) s.feitos = acc.feitos
   }
 
