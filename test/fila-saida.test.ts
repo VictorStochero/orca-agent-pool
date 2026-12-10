@@ -180,3 +180,23 @@ test('pytest com pct impresso não é sobrescrito pelo total listado', () => {
   a.receber('out', Buffer.from('x.py ..  [ 45%]\n'))
   assert.equal(a.estado()?.pct, 45)
 })
+
+test('--teamcity: testFinished conta feito; testFailed e testIgnored saem de passou', () => {
+  const a = acompanharSaida(() => 1000)
+  a.definirTotal(10)
+  const msgs = [
+    "##teamcity[testSuiteStarted name='S' flowId='1']",
+    "##teamcity[testStarted name='a' flowId='1']",
+    "##teamcity[testFinished name='a' duration='3' flowId='1']",
+    "##teamcity[testStarted name='b' flowId='1']",
+    "##teamcity[testFailed name='b' message='x' flowId='1']",
+    "##teamcity[testFinished name='b' duration='3' flowId='1']",
+    "##teamcity[testStarted name='c' flowId='1']",
+    "##teamcity[testIgnored name='c' message='skip' flowId='1']",
+    "##teamcity[testFinished name='c' duration='0' flowId='1']",
+    "##teamcity[testSuiteFinished name='S' flowId='1']",
+  ]
+  a.receber('out', Buffer.from(`${msgs.join('\n')}\n`))
+  const s = a.estado()
+  assert.deepEqual([s?.feitos, s?.total, s?.pct, s?.passou, s?.falhou], [3, 10, 30, 1, 1])
+})
