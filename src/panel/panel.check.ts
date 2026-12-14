@@ -17,6 +17,38 @@ const semVigia = {
 
 const cenarios = {
   carregado: { requests: { ...semVigia, 'estado.ler': () => estadoExemplo } },
+  // Conta com vaga ocupada por tarefa do Orca (título, worktree, atividade, tempo relativo e botão Abrir terminal).
+  vagaComTarefa: {
+    requests: {
+      ...semVigia,
+      'estado.ler': () => ({
+        ...estadoExemplo,
+        pool: {
+          ...estadoExemplo.pool,
+          contas: estadoExemplo.pool.contas.map(c =>
+            c.nome === 'codex'
+              ? {
+                  ...c,
+                  usadas: 1,
+                  ocupantes: [
+                    {
+                      dispatch: 'ctx_demo',
+                      desde: '2026-11-02T12:48:00Z',
+                      tarefa: {
+                        titulo: 'Escritor — #462 item 1: migrations que importam classe inexistente',
+                        worktree: 'marco1-462-a-imports-08',
+                        atividade: 'working',
+                        terminal: 'term_demo',
+                      },
+                    },
+                  ],
+                }
+              : c,
+          ),
+        },
+      }),
+    },
+  },
   // Bloco Atenção: conta sem login, erro do Orca, Orca fora do ar e teste parado.
   comAlertas: { requests: { ...semVigia, 'estado.ler': () => estadoComAlertas } },
   // Conta inativa ("não utilizada") na tabela do Pool.

@@ -29,17 +29,32 @@ export type TesteFila = {
   filho_ts: number | null
 }
 
+export type LimiteCota = {
+  nome: string
+  curta: number | null
+  longa: number | null
+  reset_curta_ts?: number | null
+  reset_longa_ts?: number | null
+}
+
 /** Cota da conta: 5h = janela curta, Semanal = janela longa (percentuais de 0 a 100). */
 export type Cota = {
   curta: number | null
   longa: number | null
+  /** Epoch em ms: quando cada janela volta a zero; null quando o provedor não informa. */
+  reset_curta_ts?: number | null
+  reset_longa_ts?: number | null
   /** null quando não há medida. */
   medida_ha_min: number | null
   /** Janela no limite de alerta: a regra fica só no worker. */
   alerta_curta: boolean
   alerta_longa: boolean
   /** Limites separados (ex.: Fable, grupos do antigravity); vazio quando não há. */
-  limites: { nome: string; curta: number | null; longa: number | null }[]
+  limites: LimiteCota[]
+  /** Janela mensal, quando o provedor informar. */
+  mensal?: { pct: number; reset_ts: number | null } | null
+  /** Créditos de reset disponíveis na conta, quando houver. */
+  creditos_reset?: { disponiveis: number; proximo_vence_ts: number | null } | null
   /** `sem_login` e `erro` pedem ação do usuário; `antiga` = medida com mais de 30 min; `sem_medida` = nada lido. */
   estado: 'ok' | 'sem_login' | 'erro' | 'antiga' | 'sem_medida' | 'nao_configurada'
   /** Comando que resolve (`sem_login`), quando houver. */
@@ -50,7 +65,16 @@ export type Cota = {
   motivo?: { tipo: 'pasta_ausente' | 'cli_ausente'; valor: string } | null
 }
 
-export type Ocupante = { dispatch: string | null; desde: string | null }
+/** Tarefa do Orca associada a um ocupante de vaga; o painel exibe `titulo` como texto puro e traduz `atividade`. */
+export type TarefaOcupante = {
+  titulo: string
+  worktree: string | null
+  atividade: string | null
+  /** Handle do terminal do worker no Orca (`term_…`); null quando ausente ou encerrado (esconde o botão). */
+  terminal: string | null
+}
+
+export type Ocupante = { dispatch: string | null; desde: string | null; tarefa?: TarefaOcupante | null }
 
 export type Conta = {
   nome: string
@@ -132,6 +156,9 @@ export type IdInstalavel = Exclude<IdRequisito, 'orca'>
 
 /** Chave do storage com o intervalo da atualização automática: o painel grava, o worker lê e reprograma. */
 export const CHAVE_INTERVALO = 'atualizacao.intervalo_s'
+/** Chaves do storage que o painel grava e o worker lê: interruptor das notificações do sistema (ausente = ligado) e o idioma do painel (BCP-47). */
+export const CHAVE_NOTIFICAR = 'notificacoes.sistema'
+export const CHAVE_IDIOMA = 'painel.idioma'
 /** Faixa do intervalo, em segundos. */
 export const INTERVALO_S = { padrao: 60, min: 15, max: 3600 }
 
@@ -182,6 +209,12 @@ declare module 'orca' {
      * Recusa do validador ou config ilegível: erro `config_recusada`.
      */
     'config.gravar': { input: { valores: Record<string, string> }; output: Estado }
+    /** Dos `caminhos` de worktree, os que o Orca lista como workspace local; erro do Orca (sem permissão, fora do ar) sobe ao painel, que esconde o botão. */
+    'worktrees.conhecidos': { input: { caminhos: string[] }; output: { caminhos: string[] } }
+    /** Mostra o worktree no Orca (`workspace.open`); `aberto: false` quando o Orca não conhece o caminho. Caminho vazio: erro `invalid_params`. */
+    'worktree.abrir': { input: { caminho: string }; output: { aberto: boolean } }
+    /** Mostra o terminal do worker no Orca (`terminal.focus` ou `orca terminal switch`); `aberto: false` quando não existe ou não focou. Handle vazio: erro `invalid_params`. */
+    'terminal.abrir': { input: { terminal: string }; output: { aberto: boolean } }
     /** Ciclo de atualização enquanto o painel está aberto; resolve ao fechar ou a cada renovação. */
     'auto.assistir': { output: true }
     /** Hooks: um item por agente com hook (claude, codex). */

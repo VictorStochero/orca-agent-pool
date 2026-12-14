@@ -10,7 +10,7 @@ import type { Estado } from '../protocol'
 import { AMBIENTE_VAZIO, montarEstado } from '../worker/estado.ts'
 import { criarRequisitos } from '../worker/requisitos.ts'
 import * as panel from './panel'
-import { abrir, celula, lista, tem } from './tabela-teste'
+import { abrir, celula, lista, semZwsp, tem } from './tabela-teste'
 import { textosPara } from './textos'
 
 let view: TestPanel | undefined
@@ -278,6 +278,138 @@ for (const [locale, tabela] of [
     await abrir(view, 'alfa')
     await abrir(view, 'beta')
     assert.equal(tem(view, lista(tabela), /Gemini Models/), null)
+  })
+
+  test(`${locale}: detalhe da conta mostra Uso (sem Zera), Reset com RelativeTime, reset nos limites, Mensal e Créditos de reset`, async () => {
+    const agora = new Date(2026, 11, 14, 13, 10, 0).getTime()
+    const hoje1610 = new Date(2026, 11, 14, 16, 10, 0).getTime()
+    const sex2000 = new Date(2026, 11, 18, 20, 0, 0).getTime()
+    const ter1512 = new Date(2026, 11, 15, 23, 59, 0).getTime()
+    const dia2312 = new Date(2026, 11, 23, 23, 59, 0).getTime()
+    const dia0101 = new Date(2027, 0, 1, 0, 0, 0).getTime()
+    const e = await estadoReal({
+      contas: [conta('claude'), conta('codex'), conta('semreset')],
+      medidas: [
+        medida('claude', {
+          estado: 'ok',
+          curta: null,
+          longa: 9,
+          resetCurtaTs: null,
+          resetLongaTs: sex2000,
+          limites: [{ nome: 'Fable', curta: null, longa: 0, resetCurtaTs: null, resetLongaTs: sex2000 }],
+          creditosReset: { disponiveis: 3, proximoVenceTs: ter1512 },
+        }),
+        medida('codex', {
+          estado: 'ok',
+          curta: 0,
+          longa: 0,
+          resetCurtaTs: hoje1610,
+          resetLongaTs: sex2000,
+          mensal: { pct: 12, resetTs: dia0101 },
+          creditosReset: { disponiveis: 1, proximoVenceTs: dia2312 },
+        }),
+        medida('semreset', {
+          estado: 'ok',
+          curta: 10,
+          longa: 20,
+          resetCurtaTs: null,
+          resetLongaTs: null,
+        }),
+      ],
+    })
+    e.gerado_em = new Date(agora).toISOString()
+    view = await mount(panel, { locale, host: hostCom(e) })
+    const detalhe = (contaNome: string, rotulo: string) => {
+      for (let i = 0; i < 30; i++)
+        if (view!.find({ testId: `${contaNome}#${i}:rotulo` })?.text === rotulo) return view!.find({ testId: `${contaNome}#${i}:valor` })
+      return null
+    }
+
+    await abrir(view, 'claude')
+    assert.equal(tem(view, lista(tabela), /\bZera\b/), null)
+    assert.equal(
+      semZwsp(detalhe('claude', locale === 'en' ? 'Usage' : 'Uso')?.text ?? ''),
+      locale === 'en' ? '5h - · week 9%' : '5h - · semana 9%',
+    )
+    const resetClaude = detalhe('claude', 'Reset')
+    assert.ok(resetClaude)
+    assert.match(resetClaude.text, locale === 'en' ? /^week .+ at 20:00 \(/ : /^semana sex\. 18\/12 às 20:00 \(/)
+    assert.equal(view.findAll({ type: 'RelativeTime' }).filter(n => n.path.startsWith(`${resetClaude.path}/`)).length, 1)
+    assert.match(detalhe('claude', 'Fable')?.text ?? '', locale === 'en' ? /Weekly 0% · reset Fri 20:00/ : /Semanal 0% · reset sex\. 20:00/)
+    assert.equal(detalhe('claude', locale === 'en' ? 'Monthly' : 'Mensal'), null)
+    assert.match(
+      detalhe('claude', locale === 'en' ? 'Reset credits' : 'Créditos de reset')?.text ?? '',
+      locale === 'en' ? /^3 available · next expires Tue / : /^3 disponíveis · o próximo vence ter\. 15\/12$/,
+    )
+
+    await abrir(view, 'claude')
+    await abrir(view, 'codex')
+    const resetCodex = detalhe('codex', 'Reset')
+    assert.ok(resetCodex)
+    const relsCodex = view.findAll({ type: 'RelativeTime' }).filter(n => n.path.startsWith(`${resetCodex.path}/`))
+    assert.equal(relsCodex.length, 2)
+    assert.deepEqual(
+      relsCodex.map(n => n.props.at),
+      [hoje1610, sex2000],
+    )
+    assert.match(resetCodex.text, locale === 'en' ? /5h today at 16:10 \(/ : /5h hoje às 16:10 \(/)
+    assert.match(
+      detalhe('codex', locale === 'en' ? 'Monthly' : 'Mensal')?.text ?? '',
+      locale === 'en' ? /^12% · reset Jan 1$/ : /^12% · reset 01\/01$/,
+    )
+    assert.match(
+      detalhe('codex', locale === 'en' ? 'Reset credits' : 'Créditos de reset')?.text ?? '',
+      locale === 'en' ? /^1 available · expires Dec 23$/ : /^1 disponível · vence 23\/12$/,
+    )
+
+    await abrir(view, 'codex')
+    await abrir(view, 'semreset')
+    assert.equal(detalhe('semreset', 'Reset'), null)
+    assert.equal(detalhe('semreset', locale === 'en' ? 'Monthly' : 'Mensal'), null)
+    assert.equal(detalhe('semreset', locale === 'en' ? 'Reset credits' : 'Créditos de reset'), null)
+  })
+
+  test(`${locale}: vaga em uso com tarefa do worker real mostra título, atividade traduzida e botão Abrir terminal`, async () => {
+    const home = mkdtempSync(join(tmpdir(), 'painel-vaga-'))
+    try {
+      const p = paths(home)
+      const dir = join(p.vagas, 'codex.lock1')
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, 'dispatch'), 'ctx_real')
+      writeFileSync(join(dir, 'desde'), String(AGORA - 12 * 60_000))
+      const e = await montarEstado(
+        p,
+        cfg([conta('codex', { agente: 'codex' })]),
+        null,
+        {
+          ...AMBIENTE_VAZIO,
+          tarefas: new Map([
+            [
+              'ctx_real',
+              {
+                titulo: 'Escritor — #462 item 1',
+                worktree: 'marco1-462-a-imports-08',
+                atividade: 'working',
+                terminal: 'term_real',
+              },
+            ],
+          ]),
+        },
+        AGORA,
+      )
+      view = await mount(panel, { locale, host: hostCom(e) })
+      await abrir(view, 'codex')
+      assert.ok(view.find({ type: 'Text', text: 'Escritor — #462 item 1' }))
+      assert.ok(
+        view.find({
+          type: 'Text',
+          text: locale === 'en' ? /marco1-462-a-imports-08 · working · / : /marco1-462-a-imports-08 · trabalhando · /,
+        }),
+      )
+      assert.ok(view.find({ type: 'Button', text: locale === 'en' ? 'Open terminal' : 'Abrir terminal' }))
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
   })
 }
 

@@ -20,7 +20,7 @@ import {
 import { Atencao } from './alertas'
 import { manterAtualizando } from './atualizacao'
 import { Secao } from './comum'
-import { carregarIntervalo, SecaoConfiguracoes } from './configuracoes'
+import { carregarIntervalo, carregarNotificar, guardarIdioma, SecaoConfiguracoes } from './configuracoes'
 import { atualizar, concluido, erro, estado, requisitos } from './estado'
 import { SecaoFila } from './fila'
 import { SecaoPool } from './pool'
@@ -49,6 +49,8 @@ export function setup(ctx: PanelContext): void {
   aberto = ctx.signal
   ctx.subscriptions.push(plugin.on('estado.mudou', () => void atualizar()))
   carregarIntervalo()
+  carregarNotificar()
+  guardarIdioma()
   void manterAtualizando(ctx.signal)
   void atualizar()
 }

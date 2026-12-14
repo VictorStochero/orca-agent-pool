@@ -37,7 +37,13 @@ test('lê envelope real do Orca e converte reset em segundos sem propagar erro e
       }
     },
   })
-  assert.deepEqual(medidas.get('codex'), { curta: 35, longa: 43, resetLongaTs: 1793797281000, estado: 'ok' })
+  assert.deepEqual(medidas.get('codex'), {
+    curta: 35,
+    longa: 43,
+    resetCurtaTs: 1793641696000,
+    resetLongaTs: 1793797281000,
+    estado: 'ok',
+  })
   assert.equal(medidas.get('kimi')?.estado, 'erro')
   assert.equal(medidas.get('cursor')?.estado, 'sem_login')
   assert.equal(medidas.has('minimaxCookieConfigured'), false)
@@ -65,7 +71,7 @@ test('Orca sem login não oferece cota mesmo com percentuais velhos', async () =
       }),
     }),
   })
-  assert.deepEqual(medidas.get('claude'), { curta: null, longa: null, resetLongaTs: null, estado: 'sem_login' })
+  assert.deepEqual(medidas.get('claude'), { curta: null, longa: null, resetCurtaTs: null, resetLongaTs: null, estado: 'sem_login' })
 })
 
 const MAX = Number.MAX_SAFE_INTEGER
@@ -160,9 +166,9 @@ test('limites separados: buckets agrupados por group viram curta (300) e longa (
   ]
   const m = (await medirOrca(orcaCom(buckets))).get('antigravity')
   assert.deepEqual(m?.limites, [
-    { nome: 'Gemini Models', curta: 0, longa: 0 },
-    { nome: 'Claude and GPT models', curta: 0, longa: 0 },
-    { nome: 'Gemini 4 Argon', curta: null, longa: 53 },
+    { nome: 'Gemini Models', curta: 0, longa: 0, resetCurtaTs: 1, resetLongaTs: 1 },
+    { nome: 'Claude and GPT models', curta: 0, longa: 0, resetCurtaTs: 1, resetLongaTs: 1 },
+    { nome: 'Gemini 4 Argon', curta: null, longa: 53, resetCurtaTs: null, resetLongaTs: 1 },
   ])
 })
 
@@ -171,7 +177,80 @@ test('limites separados: um grupo só, buckets ausentes ou percentual inválido'
   assert.equal('limites' in ((await medirOrca(orcaCom())).get('antigravity') ?? {}), false)
   const m = (await medirOrca(orcaCom([b('A', 300, 150), b('B', 10080, 7)]))).get('antigravity')
   assert.deepEqual(m?.limites, [
-    { nome: 'A', curta: null, longa: null },
-    { nome: 'B', curta: null, longa: 7 },
+    { nome: 'A', curta: null, longa: null, resetCurtaTs: 1, resetLongaTs: null },
+    { nome: 'B', curta: null, longa: 7, resetCurtaTs: null, resetLongaTs: 1 },
+  ])
+})
+
+test('lê fableWeekly, monthly, rateLimitResetCredits e resetsAt null nos buckets', async () => {
+  const medidas = await medirOrca(
+    orcaCache({
+      claude: {
+        provider: 'claude',
+        status: 'ok',
+        session: null,
+        weekly: { usedPercent: 9, windowMinutes: 10080, resetsAt: 1797634800004 },
+        fableWeekly: { usedPercent: 0, windowMinutes: 10080, resetsAt: 1797634800000 },
+        rateLimitResetCredits: { availableCount: 3, nextExpiresAt: 1797397140000 },
+      },
+      codex: {
+        provider: 'codex',
+        status: 'ok',
+        session: { usedPercent: 0, windowMinutes: 300, resetsAt: 1797276026000 },
+        weekly: { usedPercent: 0, windowMinutes: 10080, resetsAt: 1797862826000 },
+        monthly: { usedPercent: 12, resetsAt: 1798772400000 },
+        rateLimitResetCredits: { availableCount: 0, nextExpiresAt: 1798262216000 },
+      },
+      copilot: {
+        provider: 'copilot',
+        status: 'ok',
+        session: null,
+        weekly: null,
+        monthly: { usedPercent: 25, resetsAt: null },
+        rateLimitResetCredits: { availableCount: 1, nextExpiresAt: null },
+      },
+      antigravity: {
+        provider: 'antigravity',
+        status: 'ok',
+        session: { usedPercent: 12, resetsAt: 1797275177000 },
+        weekly: { usedPercent: 88, resetsAt: 1797259400000 },
+        buckets: [
+          { group: 'Gemini Models', windowMinutes: 300, usedPercent: 12, resetsAt: 1797275177000 },
+          { group: 'Gemini Models', windowMinutes: 10080, usedPercent: 88, resetsAt: 1797259400000 },
+          { group: 'Claude and GPT models', windowMinutes: 300, usedPercent: 0, resetsAt: null },
+          { group: 'Claude and GPT models', windowMinutes: 10080, usedPercent: 0, resetsAt: null },
+        ],
+      },
+    }),
+  )
+  assert.deepEqual(medidas.get('claude'), {
+    curta: null,
+    longa: 9,
+    resetCurtaTs: null,
+    resetLongaTs: 1797634800004,
+    limites: [{ nome: 'Fable', curta: null, longa: 0, resetCurtaTs: null, resetLongaTs: 1797634800000 }],
+    creditosReset: { disponiveis: 3, proximoVenceTs: 1797397140000 },
+    estado: 'ok',
+  })
+  assert.deepEqual(medidas.get('codex'), {
+    curta: 0,
+    longa: 0,
+    resetCurtaTs: 1797276026000,
+    resetLongaTs: 1797862826000,
+    mensal: { pct: 12, resetTs: 1798772400000 },
+    estado: 'ok',
+  })
+  assert.deepEqual(medidas.get('copilot'), {
+    curta: null,
+    longa: null,
+    resetCurtaTs: null,
+    resetLongaTs: null,
+    mensal: { pct: 25, resetTs: null },
+    creditosReset: { disponiveis: 1, proximoVenceTs: null },
+    estado: 'ok',
+  })
+  assert.deepEqual(medidas.get('antigravity')?.limites, [
+    { nome: 'Gemini Models', curta: 12, longa: 88, resetCurtaTs: 1797275177000, resetLongaTs: 1797259400000 },
+    { nome: 'Claude and GPT models', curta: 0, longa: 0, resetCurtaTs: null, resetLongaTs: null },
   ])
 })

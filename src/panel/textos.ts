@@ -4,6 +4,49 @@ import { erroMedida, textosComuns } from '../textos-comuns'
 
 const pct = (v: number | null) => (v === null ? '-' : `${v}%`)
 
+const SETE_DIAS_MS = 7 * 86_400_000
+const UM_DIA_MS = 86_400_000
+
+const mesmoDia = (a: Date, b: Date) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate()
+
+function formatadoresData(locale: 'pt-BR' | 'en-US') {
+  const wd = new Intl.DateTimeFormat(locale, { weekday: 'short' })
+  const dm =
+    locale === 'pt-BR'
+      ? new Intl.DateTimeFormat(locale, { day: '2-digit', month: '2-digit' })
+      : new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' })
+  const hm = new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+  const hoje = locale === 'pt-BR' ? 'hoje às' : 'today at'
+  const as = locale === 'pt-BR' ? 'às' : 'at'
+  return {
+    /** Ex.: `hoje às 16:10` ou `sex. 18/12 às 20:00` (en: `today at 16:10` / `Fri Dec 18 at 20:00`). */
+    resetLongo(ts: number, agora: number): string {
+      const d = new Date(ts)
+      if (mesmoDia(d, new Date(agora))) return `${hoje} ${hm.format(d)}`
+      return `${wd.format(d)} ${dm.format(d)} ${as} ${hm.format(d)}`
+    },
+    /** Ex.: `16:10`, `sex. 20:00` ou `01/01 20:00` (para limites separados). */
+    resetCurto(ts: number, agora: number): string {
+      const d = new Date(ts)
+      if (mesmoDia(d, new Date(agora))) return hm.format(d)
+      const diff = ts - agora
+      if (diff > -UM_DIA_MS && diff < SETE_DIAS_MS) return `${wd.format(d)} ${hm.format(d)}`
+      return `${dm.format(d)} ${hm.format(d)}`
+    },
+    /** Ex.: `01/01` (en: `Jan 1`). */
+    diaMes: (ts: number) => dm.format(new Date(ts)),
+    /** Dentro de 7 dias: `ter. 15/12` (en: `Tue Dec 15`); mais adiante: `23/12` (en: `Dec 23`). */
+    vence(ts: number, agora: number): string {
+      const d = new Date(ts)
+      const diff = ts - agora
+      return diff >= -UM_DIA_MS && diff < SETE_DIAS_MS ? `${wd.format(d)} ${dm.format(d)}` : dm.format(d)
+    },
+  }
+}
+
+const dataPt = formatadoresData('pt-BR')
+const dataEn = formatadoresData('en-US')
+
 const pt = {
   titulo: 'Pool de agentes e fila de testes',
   atualizar: 'Atualizar',
@@ -148,6 +191,8 @@ const pt = {
     intervalo: 'Atualizar a cada (segundos)',
     dica: 'Coleta local feita pelo worker, sem IA e sem gastar tokens; valores baixos só aumentam o uso de CPU.',
     invalido: (min: number, max: number) => `Informe um número inteiro de ${min} a ${max}.`,
+    notificar: 'Notificar pelo sistema',
+    notificarDica: 'Teste parado ou sem saída, conta sem login e cota acima do alerta.',
   },
 
   fila: {
@@ -182,6 +227,7 @@ const pt = {
     comando: 'Comando',
     pid: 'PID',
     worktree: 'Worktree',
+    abrirWorktree: 'Abrir worktree',
     situacao: 'Situação',
     configurarDescricao: 'o modo vale para testes iniciados depois; vagas e teto, também para quem já espera',
     campos: {
@@ -230,8 +276,26 @@ const pt = {
     col5h: '5h',
     colSemanal: 'Semanal',
     limiteValor: (h5: string, semanal: string) => `5h ${h5} · Semanal ${semanal}`,
+    limiteReset: (curtaTs: number | null, longaTs: number | null, agora: number) => {
+      if (curtaTs != null && longaTs != null && curtaTs !== longaTs)
+        return ` · reset 5h ${dataPt.resetCurto(curtaTs, agora)}, semana ${dataPt.resetCurto(longaTs, agora)}`
+      const ts = longaTs ?? curtaTs
+      return ts != null ? ` · reset ${dataPt.resetCurto(ts, agora)}` : ''
+    },
     percentual: (v: number | null, alerta: boolean) => `${alerta ? '⚠ ' : ''}${pct(v)}`,
     janelasValor: (curta: number | null, longa: number | null) => `5h ${pct(curta)} · semana ${pct(longa)}`,
+    reset: 'Reset',
+    reset5h: (ts: number, agora: number) => `5h ${dataPt.resetLongo(ts, agora)}`,
+    resetSemana: (ts: number, agora: number) => `semana ${dataPt.resetLongo(ts, agora)}`,
+    mensal: 'Mensal',
+    mensalValor: (usado: number, resetTs: number | null) => (resetTs != null ? `${usado}% · reset ${dataPt.diaMes(resetTs)}` : `${usado}%`),
+    creditosReset: 'Créditos de reset',
+    creditosResetValor: (n: number, proximoVenceTs: number | null, agora: number) => {
+      const base = n === 1 ? '1 disponível' : `${n} disponíveis`
+      if (proximoVenceTs == null) return base
+      const vence = dataPt.vence(proximoVenceTs, agora)
+      return n === 1 ? `${base} · vence ${vence}` : `${base} · o próximo vence ${vence}`
+    },
     semLogin: 'sem login',
     semLoginCongelada: 'sem login · o Orca parou de medir: confira o login e atualize a cota no Orca',
     naoConfigurada: 'não configurada nesta máquina',
@@ -245,7 +309,7 @@ const pt = {
     peso: 'Peso',
     pesoDaConta: 'Peso da conta',
     papeis: 'Papéis',
-    janelas: 'Zera',
+    uso: 'Uso',
     semMedida: 'sem medida',
     aviso: 'Aviso',
     medidaHa: 'Medida há',
@@ -256,6 +320,15 @@ const pt = {
     minutos: (n: number) => `${n} min`,
     vagasEmUso: 'Vagas em uso',
     nenhuma: 'nenhuma',
+    abrirTerminal: 'Abrir terminal',
+    atividades: {
+      working: 'trabalhando',
+      idle: 'parado',
+      waiting: 'aguardando',
+      blocked: 'bloqueado',
+      done: 'concluído',
+      stopped: 'parado',
+    } as Record<string, string>,
     vagas: 'Vagas da conta',
     teto: 'Teto da máquina (0 = sem teto)',
     ramMin: 'RAM mínima livre (GB)',
@@ -469,6 +542,8 @@ const en: typeof pt = {
     intervalo: 'Refresh every (seconds)',
     dica: 'The worker collects local data without AI or tokens; shorter intervals increase CPU usage.',
     invalido: (min, max) => `Enter a whole number from ${min} to ${max}.`,
+    notificar: 'Notify through the system',
+    notificarDica: 'Stopped or silent test, account signed out and quota over the alert.',
   },
   fila: {
     titulo: 'Queued tests',
@@ -501,6 +576,7 @@ const en: typeof pt = {
     comando: 'Command',
     pid: 'PID',
     worktree: 'Worktree',
+    abrirWorktree: 'Open worktree',
     situacao: 'Status',
     configurarDescricao: 'the mode applies to tests started afterwards; slots and cap also to tests already waiting',
     campos: {
@@ -548,8 +624,26 @@ const en: typeof pt = {
     col5h: '5h',
     colSemanal: 'Weekly',
     limiteValor: (h5, semanal) => `5h ${h5} · Weekly ${semanal}`,
+    limiteReset: (curtaTs, longaTs, agora) => {
+      if (curtaTs != null && longaTs != null && curtaTs !== longaTs)
+        return ` · reset 5h ${dataEn.resetCurto(curtaTs, agora)}, week ${dataEn.resetCurto(longaTs, agora)}`
+      const ts = longaTs ?? curtaTs
+      return ts != null ? ` · reset ${dataEn.resetCurto(ts, agora)}` : ''
+    },
     percentual: (v, alerta) => `${alerta ? '⚠ ' : ''}${pct(v)}`,
     janelasValor: (curta, longa) => `5h ${pct(curta)} · week ${pct(longa)}`,
+    reset: 'Reset',
+    reset5h: (ts, agora) => `5h ${dataEn.resetLongo(ts, agora)}`,
+    resetSemana: (ts, agora) => `week ${dataEn.resetLongo(ts, agora)}`,
+    mensal: 'Monthly',
+    mensalValor: (usado, resetTs) => (resetTs != null ? `${usado}% · reset ${dataEn.diaMes(resetTs)}` : `${usado}%`),
+    creditosReset: 'Reset credits',
+    creditosResetValor: (n, proximoVenceTs, agora) => {
+      const base = `${n} available`
+      if (proximoVenceTs == null) return base
+      const vence = dataEn.vence(proximoVenceTs, agora)
+      return n === 1 ? `${base} · expires ${vence}` : `${base} · next expires ${vence}`
+    },
     semLogin: 'not signed in',
     semLoginCongelada: 'not signed in · Orca stopped measuring: check the sign-in, then refresh usage in Orca',
     naoConfigurada: 'not set up on this machine',
@@ -563,7 +657,7 @@ const en: typeof pt = {
     peso: 'Weight',
     pesoDaConta: 'Account weight',
     papeis: 'Roles',
-    janelas: 'Resets',
+    uso: 'Usage',
     semMedida: 'no measurement',
     aviso: 'Notice',
     medidaHa: 'Measured',
@@ -574,6 +668,15 @@ const en: typeof pt = {
     minutos: n => `${n} min`,
     vagasEmUso: 'Slots in use',
     nenhuma: 'none',
+    abrirTerminal: 'Open terminal',
+    atividades: {
+      working: 'working',
+      idle: 'idle',
+      waiting: 'waiting',
+      blocked: 'blocked',
+      done: 'done',
+      stopped: 'stopped',
+    },
     vagas: 'Account slots',
     teto: 'Machine cap (0 = unlimited)',
     ramMin: 'Minimum free RAM (GB)',

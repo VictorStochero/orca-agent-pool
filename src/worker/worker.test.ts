@@ -1,10 +1,23 @@
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { mock } from 'node:test'
-import { afterEach, assert, mountWorker as montarWorker, test } from 'orca/testing'
+import { afterEach, assert, mockHost, mountWorker as montarWorker, test } from 'orca/testing'
 import { guardarCasaReal } from '../../test/helpers/casa.ts'
 import { versao } from '../core/index.ts'
+import { paths } from '../core/paths.ts'
+import { publicar } from '../core/trava.ts'
 import { criarCiclo, intervaloMs } from './ciclo.ts'
 import * as main from './main.ts'
 import { criarRequisitos, versaoAtende } from './requisitos.ts'
@@ -47,8 +60,8 @@ const ativado = (w: Awaited<ReturnType<typeof montarWorker>>) =>
 // Só promessas encadeadas separam o pedido do handler: um turno do laço de eventos garante que ele já entrou.
 const turno = () => new Promise<void>(r => setImmediate(r))
 
-async function mountWorker(modulo: typeof main) {
-  const w = await montarWorker(modulo)
+async function mountWorker(modulo: typeof main, opcoes?: Parameters<typeof montarWorker>[1]) {
+  const w = await montarWorker(modulo, opcoes)
   await ativado(w)
   assert.ok(w.posts.length >= 1, 'ativação terminou antes de restaurar o ambiente')
   return w
@@ -946,5 +959,217 @@ test('hook do Codex da 1.0.10 (timeout 10) é desatualizado; Instalar troca o gr
   assert.equal((await w.request('hooks.estado'))[1].estado, 'instalado')
   assert.deepEqual(JSON.parse(readFileSync(arquivo, 'utf8')).hooks.PreToolUse, [grupo(15)])
   assert.equal(readFileSync(join(casa, '.codex', 'config.toml'), 'utf8'), toml)
+  await w.deactivate()
+})
+
+// --- notificações do sistema ---
+/** Teste em execução há 1 h e sem saída há 30 min: dispara o alerta `teste_sem_saida` (limite padrão de 5 min). */
+const publicarTesteSemSaida = (vaga = '1', pid = process.pid) => {
+  const agora = Date.now()
+  publicar(join(paths(casa).fila, 'global', vaga), {
+    pid,
+    inicio: agora - 3_600_000,
+    projeto: 'marco1',
+    fila: 'global',
+    saida: { ts: agora - 30 * 60_000, linha: 'x', linhas: 1, pct: null, feitos: null, total: null, passou: null, falhou: null },
+  })
+}
+
+test('notificações: o que já estava de pé na ativação não notifica; condição nova depois avisa uma vez, no idioma do painel, e não repete', async () => {
+  novaCasa()
+  // Já de pé na ativação (pid morto ou existente → sem saída em 1): só anotada, sem notificação.
+  publicarTesteSemSaida('antigo', 2_147_483_000)
+  const host = mockHost({ storage: { 'painel.idioma': 'pt-BR' } })
+  const w = await mountWorker(main, { host })
+  assert.deepEqual(host.callsOf('notifications.show'), [])
+
+  // Nova ocorrência após a ativação: notifica uma vez e não repete nas coletas seguintes.
+  publicarTesteSemSaida('novo', process.pid)
+  await w.request('cotas.medir')
+  await w.request('cotas.medir')
+  assert.deepEqual(host.callsOf('notifications.show'), [
+    { title: 'Teste sem saída há 30 min', body: `pid ${process.pid} em marco1. Confira se travou.` },
+  ])
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('notificações: interruptor desligado no storage não notifica nem em condição nova', async () => {
+  novaCasa()
+  const host = mockHost({ storage: { 'notificacoes.sistema': false } })
+  const w = await mountWorker(main, { host })
+  publicarTesteSemSaida()
+  await w.request('cotas.medir')
+  assert.deepEqual(host.callsOf('notifications.show'), [])
+  await w.deactivate()
+})
+
+// --- "Abrir worktree" ---
+const linhaOrca = (id: string, path: string, hostId: string | null = 'local') => ({
+  id,
+  name: id,
+  kind: 'worktree' as const,
+  path,
+  branch: 'main',
+  hostId,
+})
+const comWorkspaces = (workspaces: ReturnType<typeof linhaOrca>[]) => {
+  const host = mockHost()
+  host.respond('workspace.list', { workspaces, truncated: false })
+  host.respond('workspace.open', { opened: true })
+  return host
+}
+
+test('worktrees.conhecidos devolve só os caminhos que o Orca lista, na máquina local, sem chamar o Orca com lista vazia', async () => {
+  novaCasa()
+  const host = comWorkspaces([linhaOrca('w1', '/work/a'), linhaOrca('w2', '/work/ssh', 'ssh:servidor'), linhaOrca('w3', '/work/b/')])
+  const w = await mountWorker(main, { host })
+  assert.deepEqual(await w.request('worktrees.conhecidos', { caminhos: ['/work/a', '/work/b', '/work/ssh', '/work/nao-existe'] }), {
+    caminhos: ['/work/a', '/work/b'],
+  })
+  const antes = host.callsOf('workspace.list').length
+  assert.deepEqual(await w.request('worktrees.conhecidos', { caminhos: [] }), { caminhos: [] })
+  assert.equal(host.callsOf('workspace.list').length, antes)
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('worktree.abrir acha o workspace pelo caminho e o mostra no Orca; caminho desconhecido não abre nada e responde aberto:false', async () => {
+  novaCasa()
+  const host = comWorkspaces([linhaOrca('w1', '/work/a')])
+  const w = await mountWorker(main, { host })
+  assert.deepEqual(await w.request('worktree.abrir', { caminho: '/work/a' }), { aberto: true })
+  assert.deepEqual(host.callsOf('workspace.open'), [{ workspaceId: 'w1' }])
+  assert.deepEqual(await w.request('worktree.abrir', { caminho: '/work/outro' }), { aberto: false })
+  assert.equal(host.callsOf('workspace.open').length, 1)
+  await assert.rejects(w.request('worktree.abrir', { caminho: '' }), /invalid|caminho/i)
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+// --- "Abrir terminal" e tarefas das vagas em uso ---
+function criarOrcaFake(scriptCorpo: string): string {
+  const caminho = join(casa, process.platform === 'win32' ? 'orca-fake.cmd' : 'orca-fake')
+  const js = join(casa, 'orca-fake.mjs')
+  writeFileSync(js, scriptCorpo)
+  if (process.platform === 'win32') {
+    writeFileSync(caminho, `@echo off\r\n"${process.execPath}" "${js}" %*\r\n`)
+  } else {
+    writeFileSync(caminho, `#!/bin/sh\nexec "${process.execPath}" "${js}" "$@"\n`)
+    chmodSync(caminho, 0o755)
+  }
+  return caminho
+}
+
+test('terminal.abrir prefere terminal.focus da host API; rejeita handle vazio ou inválido; cai no CLI quando focus falha', async () => {
+  novaCasa()
+  const logCli = join(casa, 'cli.log')
+  process.env.ORCA_CMD = criarOrcaFake(`
+    import { appendFileSync } from 'node:fs'
+    const args = process.argv.slice(2)
+    appendFileSync(${JSON.stringify(logCli)}, JSON.stringify(args) + '\\n')
+    if (args[0] === '--version') { console.log('1.4.310'); process.exit(0) }
+    if (args[0] === 'terminal' && args[1] === 'switch') {
+      const handle = args[args.indexOf('--terminal') + 1]
+      if (handle === 'term_cli_ok') { console.log(JSON.stringify({ ok: true })); process.exit(0) }
+      console.log(JSON.stringify({ ok: false }))
+      process.exit(1)
+    }
+    process.exit(1)
+  `)
+  const host = mockHost()
+  host.respond('terminal.focus', ({ terminalId }: { terminalId: string }) => {
+    if (terminalId === 'term_host_ok') return { focused: true }
+    if (terminalId === 'term_nao_focou') return { focused: false }
+    throw Object.assign(new Error('nope'), { code: 'action_failed' })
+  })
+  const w = await mountWorker(main, { host })
+
+  assert.deepEqual(await w.request('terminal.abrir', { terminal: 'term_host_ok' }), { aberto: true })
+  assert.deepEqual(host.callsOf('terminal.focus'), [{ terminalId: 'term_host_ok' }])
+  assert.equal(readFileSync(logCli, 'utf8').includes('"switch"'), false)
+
+  // terminal.focus lançou action_failed → fallback para `orca terminal switch --terminal <handle> --json`.
+  assert.deepEqual(await w.request('terminal.abrir', { terminal: 'term_cli_ok' }), { aberto: true })
+  assert.match(readFileSync(logCli, 'utf8'), /\["terminal","switch","--terminal","term_cli_ok","--json"\]/)
+
+  // Nem host nem CLI conseguiram focar → aberto: false.
+  assert.deepEqual(await w.request('terminal.abrir', { terminal: 'term_nao_focou' }), { aberto: false })
+
+  await assert.rejects(w.request('terminal.abrir', { terminal: '' }), /invalid|terminal/i)
+  await assert.rejects(w.request('terminal.abrir', { terminal: '--help' }), /invalid|terminal/i)
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('ciclo coleta tarefa do Orca para vagas vivas com cache por dispatch e estado.ler nunca chama o CLI', async () => {
+  novaCasa()
+  gravarConfig(config([conta('codex', 'codex')]))
+  const agora = Date.now()
+  for (const [n, dono] of [
+    [1, 'ctx_vivo'],
+    [2, 'res-abc'],
+  ] as const) {
+    const dir = join(raizDados(), 'state', 'vagas', `codex.lock${n}`)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'dispatch'), dono)
+    writeFileSync(join(dir, 'desde'), String(agora - 60_000))
+  }
+  const logCli = join(casa, 'cli.log')
+  const estadoAtividade = join(casa, 'atividade.txt')
+  writeFileSync(estadoAtividade, 'working')
+  process.env.ORCA_CMD = criarOrcaFake(`
+    import { appendFileSync, readFileSync } from 'node:fs'
+    const args = process.argv.slice(2)
+    appendFileSync(${JSON.stringify(logCli)}, JSON.stringify(args) + '\\n')
+    if (args[0] === '--version') { console.log('1.4.310'); process.exit(0) }
+    if (args[0] === 'orchestration' && args[1] === 'worker-list') {
+      console.log(JSON.stringify({ ok: true, result: { workers: [{ dispatchId: 'ctx_vivo', dispatchStatus: 'running' }] } }))
+      process.exit(0)
+    }
+    if (args[0] === 'orchestration' && args[1] === 'worker-show') {
+      const activity = readFileSync(${JSON.stringify(estadoAtividade)}, 'utf8').trim()
+      console.log(JSON.stringify({ ok: true, result: {
+        dispatchId: 'ctx_vivo', taskId: 'task_9', runId: 'run_9',
+        workspace: 'repo::/work/marco1-08', terminal: 'term_9', terminalState: 'active',
+        activity, liveness: 'live'
+      } }))
+      process.exit(0)
+    }
+    if (args[0] === 'orchestration' && args[1] === 'task-list') {
+      console.log(JSON.stringify({ ok: true, result: { tasks: [{ id: 'task_9', status: 'dispatched', title: 'Escritor — #462' }] } }))
+      process.exit(0)
+    }
+    process.exit(1)
+  `)
+  const host = mockHost()
+  host.respond('terminal.focus', { focused: false })
+  const w = await mountWorker(main, { host })
+  const chamadas = () =>
+    readFileSync(logCli, 'utf8')
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .map(l => JSON.parse(l) as string[])
+
+  const e1 = await w.request('estado.ler')
+  const por = Object.fromEntries(e1.pool.contas[0].ocupantes.map(o => [o.dispatch, o]))
+  assert.deepEqual(por.ctx_vivo.tarefa, { titulo: 'Escritor — #462', worktree: 'marco1-08', atividade: 'working', terminal: 'term_9' })
+  assert.equal(por['res-abc'].tarefa, null)
+  const antesLeitura = chamadas().length
+  await w.request('estado.ler')
+  assert.equal(chamadas().length, antesLeitura, 'estado.ler não chama o CLI')
+
+  // Nova coleta (cotas.medir) não repete task-list (cache de título/worktree), mas relê worker-show e atualiza atividade.
+  const taskListsAntes = chamadas().filter(c => c[1] === 'task-list').length
+  writeFileSync(estadoAtividade, 'idle')
+  const eAtualizado = await w.request('cotas.medir')
+  assert.equal(chamadas().filter(c => c[1] === 'task-list').length, taskListsAntes)
+  assert.equal(eAtualizado.pool.contas[0].ocupantes.find(o => o.dispatch === 'ctx_vivo')?.tarefa?.atividade, 'idle')
+
+  // Se terminal.abrir falhar, limpa o handle do cache para não reaparecer na próxima leitura.
+  assert.deepEqual(await w.request('terminal.abrir', { terminal: 'term_9' }), { aberto: false })
+  const e2 = await w.request('estado.ler')
+  assert.equal(e2.pool.contas[0].ocupantes.find(o => o.dispatch === 'ctx_vivo')?.tarefa?.terminal, null)
   await w.deactivate()
 })

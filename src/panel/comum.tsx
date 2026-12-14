@@ -156,14 +156,21 @@ export function Arquivos({ titulo, lista }: { titulo: string; lista: readonly st
   )
 }
 
+/** Texto acompanhado de um tempo relativo que o Orca mantém atualizado (ex.: linha de Reset no Pool). */
+export type ParteRelativa = { antes: string; rel: RelativeTimeCell; depois?: string }
+/** Bloco livre na coluna de valor do detalhe (ex.: Vagas em uso com título, metadados e botão). */
+export type ValorPersonalizado = { tipo: 'bloco'; conteudo: OrcaNode }
+export type ValorDetalhe = string | number | RelativeTimeCell | ParteRelativa | ParteRelativa[] | ValorPersonalizado
 /**
- * Detalhe: [rótulo, valor, íntegro?]; o valor pode ser um tempo relativo, que o Orca mantém atualizado. `íntegro` = sem quebra
- * opcional (valor para copiar e colar no terminal). Texto longo aparece numa linha cortada, com "ver mais".
+ * Detalhe: [rótulo, valor, íntegro?]; o valor pode ser um tempo relativo (ou texto com ele), que o Orca mantém atualizado.
+ * `íntegro` = sem quebra opcional (valor para copiar e colar no terminal ou datas/horários). Texto longo aparece numa linha cortada, com "ver mais".
  */
-export type Detalhe = [string, string | number | RelativeTimeCell, boolean?]
+export type Detalhe = [string, ValorDetalhe, boolean?]
 /** Linha de detalhe condicional: some quando o valor é vazio ou falso. */
-export const se = (rotulo: string, valor: string | false | null | undefined): Detalhe[] => (valor ? [[rotulo, valor]] : [])
-export type Linha = { key: string; cells: Record<string, TableCell>; detalhes: Detalhe[] }
+export const se = (rotulo: string, valor: ValorDetalhe | false | null | undefined, integro?: boolean): Detalhe[] =>
+  !valor || (Array.isArray(valor) && valor.length === 0) ? [] : integro ? [[rotulo, valor, true]] : [[rotulo, valor]]
+/** `acao`: botão no fim do detalhe da linha aberta. */
+export type Linha = { key: string; cells: Record<string, TableCell>; detalhes: Detalhe[]; acao?: { rotulo: string; onPress: () => void } }
 type Coluna = {
   key: string
   label: string
@@ -196,8 +203,17 @@ function maiusculas(s: string): string {
   }
 }
 
-function Valor({ v, truncar, quebrar, ...props }: { v: TableCell | RelativeTimeCell; truncar?: boolean; quebrar?: boolean } & TextProps) {
-  // `\n` no valor: um Text por linha.
+function Valor({ v, truncar, quebrar, ...props }: { v: TableCell | ValorDetalhe; truncar?: boolean; quebrar?: boolean } & TextProps) {
+  if (typeof v === 'object' && v !== null && 'tipo' in v) return v.conteudo
+  // Lista de linhas com tempo relativo ou `\n` no valor: um Text por linha.
+  if (Array.isArray(v))
+    return (
+      <Box gap="none">
+        {v.map(item => (
+          <Valor key={`${item.antes}#${item.rel.at}`} v={item} truncar={truncar} quebrar={quebrar} {...props} />
+        ))}
+      </Box>
+    )
   if (typeof v === 'string' && v.includes('\n'))
     return (
       <Box gap="none">
@@ -205,6 +221,14 @@ function Valor({ v, truncar, quebrar, ...props }: { v: TableCell | RelativeTimeC
           <Valor key={linha} v={linha} truncar={truncar} quebrar={quebrar} {...props} />
         ))}
       </Box>
+    )
+  if (typeof v === 'object' && v !== null && 'rel' in v)
+    return (
+      <Text {...props} truncate={truncar}>
+        {v.antes}
+        <RelativeTime at={v.rel.at} format={v.rel.format} />
+        {v.depois ?? ''}
+      </Text>
     )
   return (
     <Text {...props} truncate={truncar}>
@@ -287,34 +311,45 @@ export function TabelaExpansivel(props: {
                 ...(aberta
                   ? [
                       <Box key={`${l.key}#detalhes`} background="muted" radius="md" padding="sm" gap="sm" margin="xs">
-                        {l.detalhes.flatMap(([rotulo, valor, integro], i) => {
-                          // Com `\n` as linhas já são as do valor (progresso): recolher só somaria o "ver mais".
-                          const recolhivel = typeof valor === 'string' && valor.length > LIMITE_RECOLHIDO && !valor.includes('\n')
-                          // Rótulo repetido (duas "Situação" no pool) ganha o número da ocorrência: cada um abre sozinho.
-                          const chave = `${l.key}#${rotulo}#${l.detalhes.slice(0, i).filter(d => d[0] === rotulo).length}`
-                          const inteiro = read(inteiros).includes(chave)
-                          return [
-                            ...(i > 0 ? [<Separator key={`${l.key}#${i}:divisoria`} />] : []),
-                            <Box key={`${l.key}#${i}`} direction="row" gap="sm" align="start">
-                              <Box key={`${l.key}#${i}:rotulo`} width={LARGURA_ROTULO} shrink={false}>
-                                <Text size="sm" muted>
-                                  {rotulo}
-                                </Text>
-                              </Box>
-                              <Box key={`${l.key}#${i}:valor`} grow gap="xs">
-                                {/* Recolhido: uma linha cortada na largura real, e o "ver mais" na segunda. */}
-                                <Valor v={valor} size="sm" quebrar={!integro} truncar={recolhivel && !inteiro} />
-                                {recolhivel ? (
-                                  <Text size="sm">
-                                    <Link onPress={() => set(inteiros, alternado(read(inteiros), chave))}>
-                                      {inteiro ? t.verMenos : t.verMais}
-                                    </Link>
+                        {[
+                          ...l.detalhes.flatMap(([rotulo, valor, integro], i) => {
+                            // Com `\n` as linhas já são as do valor (progresso): recolher só somaria o "ver mais".
+                            const recolhivel = typeof valor === 'string' && valor.length > LIMITE_RECOLHIDO && !valor.includes('\n')
+                            // Rótulo repetido (duas "Situação" no pool) ganha o número da ocorrência: cada um abre sozinho.
+                            const chave = `${l.key}#${rotulo}#${l.detalhes.slice(0, i).filter(d => d[0] === rotulo).length}`
+                            const inteiro = read(inteiros).includes(chave)
+                            return [
+                              ...(i > 0 ? [<Separator key={`${l.key}#${i}:divisoria`} />] : []),
+                              <Box key={`${l.key}#${i}`} direction="row" gap="sm" align="start">
+                                <Box key={`${l.key}#${i}:rotulo`} width={LARGURA_ROTULO} shrink={false}>
+                                  <Text size="sm" muted>
+                                    {rotulo}
                                   </Text>
-                                ) : null}
-                              </Box>
-                            </Box>,
-                          ]
-                        })}
+                                </Box>
+                                <Box key={`${l.key}#${i}:valor`} grow gap="xs">
+                                  {/* Recolhido: uma linha cortada na largura real, e o "ver mais" na segunda. */}
+                                  <Valor v={valor} size="sm" quebrar={!integro} truncar={recolhivel && !inteiro} />
+                                  {recolhivel ? (
+                                    <Text size="sm">
+                                      <Link onPress={() => set(inteiros, alternado(read(inteiros), chave))}>
+                                        {inteiro ? t.verMenos : t.verMais}
+                                      </Link>
+                                    </Text>
+                                  ) : null}
+                                </Box>
+                              </Box>,
+                            ]
+                          }),
+                          ...(l.acao
+                            ? [
+                                <Box key={`${l.key}#acao`} direction="row">
+                                  <Button size="sm" onPress={l.acao.onPress}>
+                                    {l.acao.rotulo}
+                                  </Button>
+                                </Box>,
+                              ]
+                            : []),
+                        ]}
                       </Box>,
                     ]
                   : []),

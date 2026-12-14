@@ -169,7 +169,7 @@ describe('limite seguido pelo modelo', () => {
   })
   it('escritor Claude com Fable usa a folga do Fable e informa o modelo', async () => {
     const c = cfg([conta('a', { modelo: 'claude-fable-5-1' }), conta('b')])
-    const fable = [{ nome: 'Fable', curta: null, longa: 20 }]
+    const fable = [{ nome: 'Fable', curta: null, longa: 20, resetLongaTs: agora + 84 * H }]
     const r = await rankearEscritores(c, [m('a', 10, 90, { limites: fable }), m('b', 10, 50)], novoP(), agora)
     assert.deepEqual(
       r.map(x => [x.conta, x.livre, x.modelo]),
@@ -178,6 +178,19 @@ describe('limite seguido pelo modelo', () => {
         ['b', 50, null],
       ],
     )
+  })
+  it('teto de reset próximo usa resetLongaTs do limite seguido, não da janela geral', async () => {
+    const c = cfg([conta('a', { modelo: 'claude-fable-5-1' })])
+    // Fable em 90% com reset em 10 h (geral em 72 h) → elegível pelo teto de 95% com reset < 24 h.
+    const perto = [
+      m('a', 10, 20, { resetLongaTs: agora + 72 * H, limites: [{ nome: 'Fable', curta: null, longa: 90, resetLongaTs: agora + 10 * H }] }),
+    ]
+    assert.equal((await rankearEscritores(c, perto, novoP(), agora))[0]?.conta, 'a')
+    // Fable em 90% com reset em 72 h (geral em 10 h) → fora do teto, não usa o reset da geral.
+    const longe = [
+      m('a', 10, 20, { resetLongaTs: agora + 10 * H, limites: [{ nome: 'Fable', curta: null, longa: 90, resetLongaTs: agora + 72 * H }] }),
+    ]
+    assert.deepEqual(await rankearEscritores(c, longe, novoP(), agora), [])
   })
 })
 

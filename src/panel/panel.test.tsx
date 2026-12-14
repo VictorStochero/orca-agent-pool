@@ -786,6 +786,54 @@ test('fila: clicar abre os detalhes na própria tabela (onde roda, comando, pid,
   assert.deepEqual(linhasDe(FILA), ['p4242', 'p4120', 'p99'])
 })
 
+test('fila: "Abrir worktree" só aparece no teste cujo worktree o Orca conhece e abre pelo worker; sem worktree ou desconhecido, some', async () => {
+  const abertos: string[] = []
+  const comSemWorktree: Estado = {
+    ...estadoExemplo,
+    fila: { ...estadoExemplo.fila, testes: estadoExemplo.fila.testes.map(t => (t.pid === 99 ? { ...t, worktree: null } : t)) },
+  }
+  const host = mockHost({
+    capabilities: ['storage:own'],
+    requests: {
+      'estado.ler': () => comSemWorktree,
+      // O Orca só conhece o worktree do p4242; o do p4120 (wt-tres) não.
+      'worktrees.conhecidos': ({ caminhos }) => ({ caminhos: caminhos.filter(c => c === '/work/wt-um') }),
+      'worktree.abrir': ({ caminho }) => {
+        abertos.push(caminho)
+        return { aberto: true }
+      },
+    },
+  })
+  view = await mount(panel, { host })
+  const botao = (k: string) => view!.find({ testId: `${k}#acao` })
+  await abrir(view, 'p4242')
+  await abrir(view, 'p4120')
+  await abrir(view, 'p99')
+  assert.deepEqual(linhasDe(FILA), ['p4242', 'p4242#detalhes', 'p4120', 'p4120#detalhes', 'p99', 'p99#detalhes'])
+  assert.ok(botao('p4242'))
+  assert.equal(botao('p4120'), null)
+  assert.equal(botao('p99'), null)
+  // O único botão na tela é o do p4242.
+  await view.press({ type: 'Button', text: 'Abrir worktree' })
+  assert.deepEqual(abertos, ['/work/wt-um'])
+})
+
+test('fila: se o worker não abre (o Orca deixou de conhecer o caminho), o botão some', async () => {
+  const host = mockHost({
+    capabilities: ['storage:own'],
+    requests: {
+      'estado.ler': () => estadoExemplo,
+      'worktrees.conhecidos': ({ caminhos }) => ({ caminhos }),
+      'worktree.abrir': () => ({ aberto: false }),
+    },
+  })
+  view = await mount(panel, { host })
+  await abrir(view, 'p4242')
+  const botao = () => view!.find({ type: 'Button', text: 'Abrir worktree' })
+  await view.press(botao()!)
+  assert.equal(botao(), null)
+})
+
 test('fila: a coluna Fila segue o modo (Global · Banco · Container · Geral · Projeto) e sem testes diz "Nenhum teste na fila"', async () => {
   const com = (modo: Estado['fila']['modo'], recursos: string[]): Estado => ({
     ...estadoExemplo,
@@ -1336,6 +1384,37 @@ test('Configurações > Painel: intervalo de atualização (15 a 3600 s) grava n
   assert.deepEqual(view.refusals, [])
 })
 
+test('Configurações > Painel: "Notificar pelo sistema" vem ligado, grava no storage ao alternar e lê o valor guardado', async () => {
+  const host = mockHost({ capabilities: ['storage:own'], requests: { 'estado.ler': () => estadoExemplo } })
+  view = await mount(panel, { host })
+  await abrir(view, 'painel')
+  assert.equal(view.valueOf({ label: 'Notificar pelo sistema' }), true)
+  assert.ok(view.find({ text: 'Teste parado ou sem saída, conta sem login e cota acima do alerta.' }))
+  await view.toggle({ label: 'Notificar pelo sistema' })
+  assert.equal(host.data().storage['notificacoes.sistema'], false)
+  assert.equal(view.valueOf({ label: 'Notificar pelo sistema' }), false)
+  await view.toggle({ label: 'Notificar pelo sistema' })
+  assert.equal(host.data().storage['notificacoes.sistema'], true)
+  assert.deepEqual(view.refusals, [])
+  await view.unmount()
+
+  const desligado = mockHost({
+    capabilities: ['storage:own'],
+    storage: { 'notificacoes.sistema': false },
+    requests: { 'estado.ler': () => estadoExemplo },
+  })
+  view = await mount(panel, { host: desligado })
+  await abrir(view, 'painel')
+  assert.equal(view.valueOf({ label: 'Notificar pelo sistema' }), false)
+})
+
+test('o painel guarda o idioma do Orca no storage para o worker traduzir as notificações do sistema', async () => {
+  const host = mockHost({ capabilities: ['storage:own'], requests: { 'estado.ler': () => estadoExemplo } })
+  view = await mount(panel, { host, locale: 'pt-BR' })
+  assert.equal(host.data().storage['painel.idioma'], 'pt-BR')
+  assert.deepEqual(view.refusals, [])
+})
+
 const faltando: Requisitos = {
   ok: false,
   itens: [
@@ -1755,4 +1834,168 @@ test('Configurações > Contas em inglês: campo Model e dica em inglês', async
   await view.select({ label: 'Settings sections' }, 'contas')
   assert.ok(view.find({ type: 'Input', label: 'Model' }))
   assert.ok(view.find({ type: 'IconButton', label: /Fable.*Gemini 4 Argon.*default/s }))
+})
+
+test('pool: limite com dois resets, mensal sem data e créditos sem vencimento; "Zera" não aparece', async () => {
+  const agora = new Date(2026, 11, 14, 13, 10, 0).getTime()
+  const hoje1606 = new Date(2026, 11, 14, 16, 6, 0).getTime()
+  const sex2000 = new Date(2026, 11, 18, 20, 0, 0).getTime()
+  const e: Estado = {
+    ...estadoExemplo,
+    gerado_em: new Date(agora).toISOString(),
+    pool: {
+      ...estadoExemplo.pool,
+      contas: [
+        {
+          ...estadoExemplo.pool.contas[1],
+          nome: 'agy',
+          agente: 'antigravity',
+          cota: {
+            curta: 12,
+            longa: 88,
+            reset_curta_ts: hoje1606,
+            reset_longa_ts: sex2000,
+            medida_ha_min: 1,
+            alerta_curta: false,
+            alerta_longa: true,
+            estado: 'ok',
+            limites: [{ nome: 'Gemini Models', curta: 12, longa: 88, reset_curta_ts: hoje1606, reset_longa_ts: sex2000 }],
+            mensal: { pct: 12, reset_ts: null },
+            creditos_reset: { disponiveis: 2, proximo_vence_ts: null },
+          },
+        },
+      ],
+    },
+  }
+  view = await mount(panel, { host: hostCom([], e) })
+  await abrir(view, 'agy')
+  assert.equal(view.find({ text: /Zera/i }), null)
+  const valorPor = (rotulo: string) => {
+    for (let i = 0; i < 20; i++) if (rotuloDe(view!, 'agy', i) === rotulo) return valorDe(view!, 'agy', i)
+    return null
+  }
+  assert.equal(valorPor('Gemini Models'), '5h 12% · Semanal 88% · reset 5h 16:06, semana sex. 20:00')
+  assert.equal(valorPor('Mensal'), '12%')
+  assert.equal(valorPor('Créditos de reset'), '2 disponíveis')
+})
+
+test('pool: vaga com tarefa mostra título em negrito (texto puro), worktree · atividade · RelativeTime e botão Abrir terminal que some ao falhar', async () => {
+  const abertos: string[] = []
+  let retorno = { aberto: true }
+  let leituras = 0
+  const desdeIso = '2026-11-02T12:48:00Z'
+  const tituloTerceiro = 'Escritor — #462: <img src=x> **sem markdown**'
+  let estadoAtual: Estado = {
+    ...estadoExemplo,
+    pool: {
+      ...estadoExemplo.pool,
+      contas: [
+        {
+          ...estadoExemplo.pool.contas[1],
+          usadas: 2,
+          ocupantes: [
+            {
+              dispatch: 'ctx_1',
+              desde: desdeIso,
+              tarefa: { titulo: tituloTerceiro, worktree: 'marco1-462-a-imports-08', atividade: 'working', terminal: 'term_1' },
+            },
+            { dispatch: 'res-provisoria', desde: desdeIso, tarefa: null },
+          ],
+        },
+      ],
+    },
+  }
+  const host = mockHost({
+    requests: {
+      'estado.ler': () => {
+        leituras++
+        return estadoAtual
+      },
+      'terminal.abrir': ({ terminal }) => {
+        abertos.push(terminal)
+        if (!retorno.aberto) {
+          estadoAtual = {
+            ...estadoAtual,
+            pool: {
+              ...estadoAtual.pool,
+              contas: estadoAtual.pool.contas.map(c => ({
+                ...c,
+                ocupantes: c.ocupantes.map(o => (o.tarefa?.terminal === terminal ? { ...o, tarefa: { ...o.tarefa, terminal: null } } : o)),
+              })),
+            },
+          }
+        }
+        return retorno
+      },
+    },
+  })
+  view = await mount(panel, { host })
+  await abrir(view, 'codex')
+  const titulo = view.find({ type: 'Text', text: tituloTerceiro })
+  assert.ok(titulo)
+  assert.equal(titulo.props.weight, 'semibold')
+  assert.equal(view.find({ type: 'Markdown' }), null)
+  const meta = view.find({ type: 'Text', text: /marco1-462-a-imports-08 · trabalhando · / })
+  assert.ok(meta)
+  assert.equal(meta.props.size, 'xs')
+  assert.equal(meta.props.muted, true)
+  const rel = view.findAll({ type: 'RelativeTime' }).find(n => n.props.at === Date.parse(desdeIso))
+  assert.ok(rel)
+  assert.equal(rel.props.format, 'short')
+  // Reserva provisória ao lado aparece como id, sem botão próprio.
+  assert.ok(tem(view, POOL, /res-provisoria/))
+  const botoes = view.findAll({ type: 'Button', text: 'Abrir terminal' })
+  assert.equal(botoes.length, 1)
+
+  await view.press(botoes[0]!)
+  assert.deepEqual(abertos, ['term_1'])
+  assert.equal(view.findAll({ type: 'Button', text: 'Abrir terminal' }).length, 1)
+
+  // Quando o worker confirma que o terminal não existe mais, o painel relê o estado e o botão some.
+  const leiturasAntes = leituras
+  retorno = { aberto: false }
+  await view.press({ type: 'Button', text: 'Abrir terminal' })
+  assert.equal(leituras, leiturasAntes + 1)
+  assert.equal(view.find({ type: 'Button', text: 'Abrir terminal' }), null)
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.warnings, [])
+  assert.deepEqual(view.refusals, [])
+})
+
+test('pool: vaga com tarefa sem terminal omite o botão; vaga só com reserva provisória ou sem tarefa mostra o id como hoje', async () => {
+  const e: Estado = {
+    ...estadoExemplo,
+    pool: {
+      ...estadoExemplo.pool,
+      contas: [
+        {
+          ...estadoExemplo.pool.contas[1],
+          nome: 'sem-term',
+          usadas: 1,
+          ocupantes: [
+            {
+              dispatch: 'ctx_sem_term',
+              desde: '2026-11-02T12:48:00Z',
+              tarefa: { titulo: 'Tarefa sem terminal', worktree: 'wt-x', atividade: 'idle', terminal: null },
+            },
+          ],
+        },
+        {
+          ...estadoExemplo.pool.contas[1],
+          nome: 'provisoria',
+          usadas: 1,
+          ocupantes: [{ dispatch: 'res-99', desde: '2026-11-02T12:55:00Z', tarefa: null }],
+        },
+      ],
+    },
+  }
+  view = await mount(panel, { host: hostCom([], e) })
+  await abrir(view, 'sem-term')
+  assert.ok(view.find({ type: 'Text', text: 'Tarefa sem terminal' }))
+  assert.ok(view.find({ type: 'Text', text: /wt-x · parado · / }))
+  assert.equal(view.find({ type: 'Button', text: 'Abrir terminal' }), null)
+
+  await abrir(view, 'provisoria')
+  assert.ok(tem(view, POOL, /res-99/))
+  assert.equal(view.find({ type: 'Button', text: 'Abrir terminal' }), null)
 })

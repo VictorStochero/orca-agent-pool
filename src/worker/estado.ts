@@ -12,7 +12,7 @@ import { limiteSeguido, medidaEfetiva, modeloEfetivo } from '../core/pool/modelo
 import { ocupacaoViva } from '../core/pool/vagas.ts'
 import { sessoesAbertas } from '../core/sessoes.ts'
 import { type Config, type Medida, PAPEIS } from '../core/tipos.ts'
-import type { Alerta, Conta, Cota, Estado, ItemFila } from '../protocol.ts'
+import type { Alerta, Conta, Cota, Estado, ItemFila, TarefaOcupante } from '../protocol.ts'
 
 const ANTIGA_MIN = 30
 
@@ -20,11 +20,18 @@ const ANTIGA_MIN = 30
 export type Ambiente = {
   medidas: Medida[]
   detectadas: Detectada[]
+  tarefas?: ReadonlyMap<string, TarefaOcupante>
   ramGb: number | null
   orca: { rodando: boolean | null; versao: string | null }
 }
 /** `rodando: null` = ainda não verificado (worker recém-religado): sem alerta até a primeira coleta. */
-export const AMBIENTE_VAZIO: Ambiente = { medidas: [], detectadas: [], ramGb: null, orca: { rodando: null, versao: null } }
+export const AMBIENTE_VAZIO: Ambiente = {
+  medidas: [],
+  detectadas: [],
+  tarefas: new Map(),
+  ramGb: null,
+  orca: { rodando: null, versao: null },
+}
 
 /** `medidaTs` e `agoraMs` em ms, a mesma unidade do pool e dos medidores. */
 function cota(m: Medida | undefined, agoraMs: number): Cota | null {
@@ -34,11 +41,21 @@ function cota(m: Medida | undefined, agoraMs: number): Cota | null {
   return {
     curta: m.curta,
     longa: m.longa,
+    reset_curta_ts: m.resetCurtaTs ?? null,
+    reset_longa_ts: m.resetLongaTs ?? null,
     medida_ha_min: min,
     // Mesmo corte do pool: no teto exato a conta segue apta e sem alerta.
     alerta_curta: (m.curta ?? 0) > CURTA_MAX,
     alerta_longa: (m.longa ?? 0) > LONGA_MAX,
-    limites: m.limites ?? [],
+    limites: (m.limites ?? []).map(l => ({
+      nome: l.nome,
+      curta: l.curta,
+      longa: l.longa,
+      reset_curta_ts: l.resetCurtaTs ?? null,
+      reset_longa_ts: l.resetLongaTs ?? null,
+    })),
+    mensal: m.mensal ? { pct: m.mensal.pct, reset_ts: m.mensal.resetTs } : null,
+    creditos_reset: m.creditosReset ? { disponiveis: m.creditosReset.disponiveis, proximo_vence_ts: m.creditosReset.proximoVenceTs } : null,
     estado,
     acao: m.acao ?? null,
     erro: m.erro ?? null,
@@ -69,10 +86,14 @@ export async function montarEstado(p: Paths, c: Config, erroConfig: string | nul
       usadas: oc.porConta.get(ct.nome) ?? 0,
       peso: ct.peso,
       papeis: ct.papeis,
-      ocupantes: ocupantes.map(v => ({
-        dispatch: v.dono || null,
-        desde: Number.isFinite(v.desde) && v.desde > 0 ? new Date(v.desde).toISOString() : null,
-      })),
+      ocupantes: ocupantes.map(v => {
+        const dispatch = v.dono || null
+        return {
+          dispatch,
+          desde: Number.isFinite(v.desde) && v.desde > 0 ? new Date(v.desde).toISOString() : null,
+          tarefa: dispatch && !dispatch.startsWith('res-') ? (amb.tarefas?.get(dispatch) ?? null) : null,
+        }
+      }),
       sessoes,
       agentes: oc.agentes.get(ct.nome) ?? null,
       cota: cota(medida && medidaEfetiva(ct, medida), agoraMs),

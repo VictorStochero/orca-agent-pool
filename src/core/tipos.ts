@@ -45,17 +45,31 @@ export type Config = {
   fila: ConfigFila
 }
 
-export type Limite = { nome: string; curta: number | null; longa: number | null }
+export type Limite = {
+  nome: string
+  curta: number | null
+  longa: number | null
+  resetCurtaTs?: number | null
+  resetLongaTs?: number | null
+}
+
+export type Mensal = { pct: number; resetTs: number | null }
+export type CreditosReset = { disponiveis: number; proximoVenceTs: number | null }
 
 export type Medida = {
   conta: string
   curta: number | null
   longa: number | null
+  resetCurtaTs?: number | null
   resetLongaTs: number | null
   /** `nao_configurada`: pasta da conta ou CLI ausente nesta máquina; `erro` traz `pasta_ausente:<caminho>` ou `cli_ausente:<executável>`. */
   estado: 'ok' | 'sem_login' | 'erro' | 'sem_medida' | 'nao_configurada'
   /** Limites separados da conta (ex.: Fable, grupos do antigravity); ausente quando não há. */
   limites?: Limite[]
+  /** Janela mensal do provedor, quando informada. */
+  mensal?: Mensal
+  /** Créditos de reset disponíveis na conta, quando houver. */
+  creditosReset?: CreditosReset
   acao?: string
   erro?: string
   medidaTs: number

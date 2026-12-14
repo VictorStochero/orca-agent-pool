@@ -86,14 +86,41 @@ test('cota: limites separados passam para a cota; ausentes viram lista vazia', a
       origem: 'orca',
     })
     const limites = [
-      { nome: 'Gemini', curta: 80, longa: 10 },
+      { nome: 'Gemini', curta: 80, longa: 10, resetCurtaTs: 1000, resetLongaTs: 2000 },
       { nome: 'Argon', curta: null, longa: 79 },
     ]
-    const m: Medida = { conta: 'a', curta: 0, longa: 0, resetLongaTs: null, estado: 'ok', medidaTs: 1, limites }
+    const m: Medida = {
+      conta: 'a',
+      curta: 0,
+      longa: 0,
+      resetCurtaTs: 3000,
+      resetLongaTs: 4000,
+      mensal: { pct: 12, resetTs: 5000 },
+      creditosReset: { disponiveis: 3, proximoVenceTs: 6000 },
+      estado: 'ok',
+      medidaTs: 1,
+      limites,
+    }
     const cota = (await montarEstado(paths(home), c, null, { ...AMBIENTE_VAZIO, medidas: [m] }, 1)).pool.contas[0].cota
-    assert.deepEqual(cota?.limites, limites)
+    assert.deepEqual(cota?.limites, [
+      { nome: 'Gemini', curta: 80, longa: 10, reset_curta_ts: 1000, reset_longa_ts: 2000 },
+      { nome: 'Argon', curta: null, longa: 79, reset_curta_ts: null, reset_longa_ts: null },
+    ])
+    assert.equal(cota?.reset_curta_ts, 3000)
+    assert.equal(cota?.reset_longa_ts, 4000)
+    assert.deepEqual(cota?.mensal, { pct: 12, reset_ts: 5000 })
+    assert.deepEqual(cota?.creditos_reset, { disponiveis: 3, proximo_vence_ts: 6000 })
     delete m.limites
-    assert.deepEqual((await montarEstado(paths(home), c, null, { ...AMBIENTE_VAZIO, medidas: [m] }, 1)).pool.contas[0].cota?.limites, [])
+    delete m.resetCurtaTs
+    delete m.mensal
+    delete m.creditosReset
+    m.resetLongaTs = null
+    const semExtras = (await montarEstado(paths(home), c, null, { ...AMBIENTE_VAZIO, medidas: [m] }, 1)).pool.contas[0].cota
+    assert.deepEqual(semExtras?.limites, [])
+    assert.equal(semExtras?.reset_curta_ts, null)
+    assert.equal(semExtras?.reset_longa_ts, null)
+    assert.equal(semExtras?.mensal, null)
+    assert.equal(semExtras?.creditos_reset, null)
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
@@ -217,6 +244,77 @@ test('cota e alertas seguem o limite do modelo da conta; modelo e limite seguido
   }
 })
 
+test('cota usa os resets do limite seguido quando a janela vem dele e preserva o reset geral quando a janela é geral', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'estado-'))
+  try {
+    const c = structuredClone(PADRAO)
+    const base = { config: null, comando: null, vagas: 1, peso: 1, papeis: [], ativo: true, origem: 'orca' as const }
+    c.pool.contas.push(
+      { ...base, nome: 'cl', agente: 'claude', modelo: 'claude-fable-5-1' },
+      { ...base, nome: 'agy', agente: 'antigravity', modelo: null },
+    )
+    const cl: Medida = {
+      conta: 'cl',
+      curta: 10,
+      longa: 20,
+      resetCurtaTs: 1000,
+      resetLongaTs: 2000,
+      estado: 'ok',
+      medidaTs: 1,
+      // Fable não tem janela curta: curta e resetCurtaTs ficam os da geral; longa e resetLongaTs vêm do Fable.
+      limites: [{ nome: 'Fable', curta: null, longa: 85, resetCurtaTs: 9999, resetLongaTs: 5000 }],
+    }
+    const agy: Medida = {
+      conta: 'agy',
+      curta: 5,
+      longa: 15,
+      resetCurtaTs: 1100,
+      resetLongaTs: 2200,
+      estado: 'ok',
+      medidaTs: 1,
+      limites: [{ nome: 'Gemini Models', curta: 30, longa: 40, resetCurtaTs: 3300, resetLongaTs: 4400 }],
+    }
+    const [contaCl, contaAgy] = (await montarEstado(paths(home), c, null, { ...AMBIENTE_VAZIO, medidas: [cl, agy] }, 1)).pool.contas
+    assert.deepEqual([contaCl.cota?.reset_curta_ts, contaCl.cota?.reset_longa_ts], [1000, 5000])
+    assert.deepEqual([contaAgy.cota?.reset_curta_ts, contaAgy.cota?.reset_longa_ts], [3300, 4400])
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('janela que vem do limite sem reset próprio fica sem reset, não herda o da janela geral', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'estado-'))
+  try {
+    const c = structuredClone(PADRAO)
+    c.pool.contas.push({
+      config: null,
+      comando: null,
+      vagas: 1,
+      peso: 1,
+      papeis: [],
+      ativo: true,
+      origem: 'orca',
+      nome: 'cl',
+      agente: 'claude',
+      modelo: 'claude-fable-5-1',
+    })
+    const cl: Medida = {
+      conta: 'cl',
+      curta: 10,
+      longa: 20,
+      resetCurtaTs: 1000,
+      resetLongaTs: 2000,
+      estado: 'ok',
+      medidaTs: 1,
+      limites: [{ nome: 'Fable', curta: null, longa: 85, resetCurtaTs: null, resetLongaTs: null }],
+    }
+    const [conta] = (await montarEstado(paths(home), c, null, { ...AMBIENTE_VAZIO, medidas: [cl] }, 1)).pool.contas
+    assert.deepEqual([conta.cota?.longa, conta.cota?.reset_curta_ts, conta.cota?.reset_longa_ts], [85, 1000, null])
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 /** Estado com um teste em execução (trava do próprio processo) iniciado em `desdeTs` e, opcionalmente, com saída em `saidaTs`. */
 async function estadoComTeste(semSaidaMin: number | undefined, desdeTs: number, saidaTs: number | null, agora: number, filhoTs?: number) {
   const home = mkdtempSync(join(tmpdir(), 'estado-'))
@@ -271,4 +369,52 @@ test('teste_sem_saida: sem saida e sem filho usa o início da trava', async () =
   const agora = 1_800_000_000_000
   assert.equal((await estadoComTeste(5, agora - 6 * 60_000, null, agora)).length, 1)
   assert.equal((await estadoComTeste(5, agora - 2 * 60_000, null, agora)).length, 0)
+})
+
+test('ocupantes recebem a tarefa do Orca vinda do Ambiente; provisória e dispatch sem tarefa ficam sem tarefa', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'estado-'))
+  try {
+    const p = paths(home)
+    const c = structuredClone(PADRAO)
+    c.pool.contas.push({
+      nome: 'codex',
+      agente: 'codex',
+      config: null,
+      comando: null,
+      modelo: null,
+      vagas: 3,
+      peso: 1,
+      papeis: ['escritor'],
+      ativo: true,
+      origem: 'orca',
+    })
+    const agora = 1_800_000_000_000
+    for (const [n, dono] of [
+      [1, 'ctx_com_tarefa'],
+      [2, 'res-provisoria'],
+      [3, 'ctx_sem_tarefa'],
+    ] as const) {
+      const dir = join(p.vagas, `codex.lock${n}`)
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, 'dispatch'), dono)
+      writeFileSync(join(dir, 'desde'), String(agora - (dono.startsWith('res-') ? 2 : 12) * 60_000))
+    }
+    const tarefas = new Map([
+      ['ctx_com_tarefa', { titulo: 'Escritor — #462', worktree: 'marco1-08', atividade: 'working', terminal: 'term_1' }],
+      // Mesmo que alguém tente injetar em res-, reserva provisória nunca recebe tarefa.
+      ['res-provisoria', { titulo: 'Invalida', worktree: null, atividade: null, terminal: 'term_x' }],
+    ])
+    const e = await montarEstado(p, c, null, { ...AMBIENTE_VAZIO, tarefas }, agora)
+    const porDispatch = Object.fromEntries(e.pool.contas[0].ocupantes.map(o => [o.dispatch, o]))
+    assert.deepEqual(porDispatch.ctx_com_tarefa.tarefa, {
+      titulo: 'Escritor — #462',
+      worktree: 'marco1-08',
+      atividade: 'working',
+      terminal: 'term_1',
+    })
+    assert.equal(porDispatch['res-provisoria'].tarefa, null)
+    assert.equal(porDispatch.ctx_sem_tarefa.tarefa, null)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
 })

@@ -32,10 +32,21 @@ test('mede credencial válida com header OAuth e sem divulgar token', async () =
       assert.equal(url, 'https://api.anthropic.com/api/oauth/usage')
       assert.equal(new Headers(opts?.headers).get('anthropic-beta'), 'oauth-2025-04-20')
       assert.equal(new Headers(opts?.headers).get('Authorization'), `Bearer ${token}`)
-      return Response.json({ five_hour: { utilization: 21.5 }, seven_day: { utilization: 41, resets_at: '2026-11-06T23:00:00Z' } })
+      return Response.json({
+        five_hour: { utilization: 21.5, resets_at: '2026-11-02T15:00:00Z' },
+        seven_day: { utilization: 41, resets_at: '2026-11-06T23:00:00Z' },
+      })
     }
     const medida = await medirClaude(conta, { home, agora: 1_000_000, fetch: fetchFalso })
-    assert.deepEqual(medida, { conta: 'main', curta: 22, longa: 41, resetLongaTs: 1794006000000, estado: 'ok', medidaTs: 1_000_000 })
+    assert.deepEqual(medida, {
+      conta: 'main',
+      curta: 22,
+      longa: 41,
+      resetCurtaTs: 1793631600000,
+      resetLongaTs: 1794006000000,
+      estado: 'ok',
+      medidaTs: 1_000_000,
+    })
     assert.equal(JSON.stringify(medida).includes(token), false)
   } finally {
     rmSync(home, { recursive: true, force: true })
@@ -237,13 +248,15 @@ test('limites separados: weekly_scoped da API vira limite com o nome do modelo; 
         kind: 'weekly_scoped',
         group: 'weekly',
         percent: 29,
+        resets_at: '2026-11-06T23:00:00Z',
         scope: { model: { id: null, display_name: 'Fable' }, surface: null },
         is_active: true,
       },
       { kind: 'weekly_scoped', group: 'weekly', percent: 5, scope: { model: null, surface: null }, is_active: true },
     ]
     const com = await medirClaude(conta, { home, agora: 1_000_000, fetch: async () => Response.json({ ...base, limits }) })
-    assert.deepEqual(com.limites, [{ nome: 'Fable', curta: null, longa: 29 }])
+    assert.equal(com.resetCurtaTs, null)
+    assert.deepEqual(com.limites, [{ nome: 'Fable', curta: null, longa: 29, resetCurtaTs: null, resetLongaTs: 1794006000000 }])
     const sem = await medirClaude(conta, {
       home,
       agora: 1_000_000,
@@ -269,7 +282,9 @@ test('limites separados: a linha "Current week (Fable)" do /usage vira limite; "
         throw new Error('sem rede')
       },
     })
-    assert.deepEqual(medida.limites, [{ nome: 'Fable', curta: null, longa: 29 }])
+    assert.equal(medida.resetCurtaTs, null)
+    assert.equal(medida.resetLongaTs, null)
+    assert.deepEqual(medida.limites, [{ nome: 'Fable', curta: null, longa: 29, resetCurtaTs: null, resetLongaTs: null }])
     const sem = await medirClaude(conta, {
       home,
       agora: 1_000_000,
