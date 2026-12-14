@@ -14,7 +14,7 @@ import { medidasGravadas, medirTodas } from '../core/medidas/cache.ts'
 import { caminhoDeBusca, criarOrcaCli } from '../core/orca.ts'
 import { paths } from '../core/paths.ts'
 import { ramLivreGb } from '../core/pool/memoria.ts'
-import { encerradoNoOrca, recuperar } from '../core/pool/vagas.ts'
+import { encerradoNoOrca, lerVagas, recuperar } from '../core/pool/vagas.ts'
 import type { Config } from '../core/tipos.ts'
 import { AGENTES_HOOK, type AgenteHook, removerHooks } from '../hooks/comum.ts'
 import { CHAVE_IDIOMA, CHAVE_INTERVALO, CHAVE_NOTIFICAR } from '../protocol.ts'
@@ -24,6 +24,7 @@ import { AMBIENTE_VAZIO, type Ambiente, montarEstado } from './estado.ts'
 import { configOuNull, criarInstalacao, falha } from './instalacao.ts'
 import { criarRequisitos } from './requisitos.ts'
 import { removerSkill } from './skill.ts'
+import { criarLeitorTarefas } from './tarefas.ts'
 
 const DEBOUNCE_MS = 300
 // Com o painel fechado não há coleta; o relógio relê só o disco (fila) e a última medição, sem medir.
@@ -44,6 +45,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   const home = homedir()
   const p = paths(home)
   const cli = criarOrcaCli()
+  const leitorTarefas = criarLeitorTarefas(cli)
   const lancador = caminhoLancador(p.bin)
   const origemSkill = join(RAIZ_PLUGIN, 'skill', 'agent-pool')
   let ambiente: Ambiente = { ...AMBIENTE_VAZIO, medidas: medidasGravadas(p) }
@@ -126,11 +128,13 @@ export default function activate(orca: OrcaWorkerApi): void {
       )
     const medidas = await medirTodas(novo, p, cli, { home, fetch, agora: Date.now(), path }, cacheMin)
     await recuperar(p, encerradoNoOrca(cli))
+    const tarefas = await leitorTarefas.coletar(lerVagas(p).map(v => v.dono))
     const ramGb = await ramLivreGb(cli)
     const v = await cli.run(['--version'])
     ambiente = {
       medidas,
       detectadas,
+      tarefas,
       ramGb,
       // `diagnostics` precisa do app em execução; o `--version` responde mesmo com o Orca fechado.
       orca: { rodando: ramGb !== null, versao: v.code === 0 ? (/\d+\.\d+\.\d+\S*/.exec(v.stdout)?.[0] ?? null) : null },
@@ -202,6 +206,36 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (!id) return { aberto: false }
     await orca.host.call('workspace.open', { workspaceId: id })
     return { aberto: true }
+  })
+  // Prefere terminal.focus (host API 1.7, capability workspace:write já declarada); cai no CLI em Orca < 1.7 ou recusa de handle.
+  orca.panels.handle('terminal.abrir', async ({ terminal }) => {
+    if (typeof terminal !== 'string' || terminal.trim() === '' || terminal.trim().startsWith('-')) throw falha('invalid_params', 'terminal')
+    const handle = terminal.trim()
+    if (orca.host.has('terminal.focus')) {
+      try {
+        const { focused } = await orca.host.call('terminal.focus', { terminalId: handle })
+        if (focused) return { aberto: true }
+      } catch (e) {
+        orca.log(`terminal.focus ${handle}: ${mensagem(e)}`)
+      }
+    }
+    const r = await cli.run(['terminal', 'switch', '--terminal', handle, '--json'], { timeoutMs: 10_000 })
+    let aberto = r.code === 0
+    if (aberto && r.stdout.trim()) {
+      try {
+        const doc = JSON.parse(r.stdout) as { ok?: boolean }
+        if (doc?.ok === false) aberto = false
+      } catch {
+        // saída não JSON com exit 0: trata como sucesso
+      }
+    }
+    if (!aberto) {
+      leitorTarefas.limparTerminal(handle)
+      const atualizadas = new Map(ambiente.tarefas)
+      for (const [id, tarefa] of atualizadas) if (tarefa.terminal === handle) atualizadas.set(id, { ...tarefa, terminal: null })
+      ambiente = { ...ambiente, tarefas: atualizadas }
+    }
+    return { aberto }
   })
   orca.panels.handle('auto.assistir', (_entrada, { signal }) => vigia!.vigiar(signal))
 

@@ -24,6 +24,8 @@ export const hooks = atom<EstadoHookAgente[]>([])
 export const erroHooks = atom(false)
 /** Worktrees dos testes da fila que o Orca conhece (o botão "Abrir worktree" só aparece para eles). */
 export const worktreesNoOrca = atom<string[]>([])
+/** Handles de terminal que o Orca não abriu mais (o botão "Abrir terminal" some até o estado mudar). */
+export const terminaisFechados = atom<string[]>([])
 
 /** Coleta em andamento e o pedido de repeti-la ao fim (set() é em lote: nenhum átomo serve de guarda). */
 let emCurso: Promise<void> | null = null
@@ -111,6 +113,8 @@ async function coletar(forcar: boolean): Promise<void> {
     if (ficaNaLista) return set(erro, null) // faltou requisito: só a seção Requisitos, sem coletar o resto
     const e = await plugin.request('estado.ler')
     set(estado, e)
+    const ativos = new Set(e.pool.contas.flatMap(c => c.ocupantes.flatMap(o => (o.tarefa?.terminal ? [o.tarefa.terminal] : []))))
+    update(terminaisFechados, l => l.filter(id => ativos.has(id)))
     set(erro, null)
     await conhecerWorktrees(e)
   } catch (e) {
@@ -132,6 +136,16 @@ async function conhecerWorktrees(e: Estado): Promise<void> {
 export async function abrirWorktree(caminho: string): Promise<void> {
   try {
     if (!(await plugin.request('worktree.abrir', { caminho })).aberto) update(worktreesNoOrca, l => l.filter(c => c !== caminho))
+  } catch (e) {
+    falhou(e)
+  }
+}
+
+/** Mostra o terminal do worker no Orca; se o Orca não o abre mais, o botão some. */
+export async function abrirTerminal(terminal: string): Promise<void> {
+  try {
+    if (!(await plugin.request('terminal.abrir', { terminal })).aberto)
+      update(terminaisFechados, l => (l.includes(terminal) ? l : [...l, terminal]))
   } catch (e) {
     falhou(e)
   }

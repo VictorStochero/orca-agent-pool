@@ -158,7 +158,9 @@ export function Arquivos({ titulo, lista }: { titulo: string; lista: readonly st
 
 /** Texto acompanhado de um tempo relativo que o Orca mantém atualizado (ex.: linha de Reset no Pool). */
 export type ParteRelativa = { antes: string; rel: RelativeTimeCell; depois?: string }
-export type ValorDetalhe = string | number | RelativeTimeCell | ParteRelativa | ParteRelativa[]
+/** Bloco livre na coluna de valor do detalhe (ex.: Vagas em uso com título, metadados e botão). */
+export type ValorPersonalizado = { tipo: 'bloco'; conteudo: OrcaNode }
+export type ValorDetalhe = string | number | RelativeTimeCell | ParteRelativa | ParteRelativa[] | ValorPersonalizado
 /**
  * Detalhe: [rótulo, valor, íntegro?]; o valor pode ser um tempo relativo (ou texto com ele), que o Orca mantém atualizado.
  * `íntegro` = sem quebra opcional (valor para copiar e colar no terminal ou datas/horários). Texto longo aparece numa linha cortada, com "ver mais".
@@ -202,6 +204,7 @@ function maiusculas(s: string): string {
 }
 
 function Valor({ v, truncar, quebrar, ...props }: { v: TableCell | ValorDetalhe; truncar?: boolean; quebrar?: boolean } & TextProps) {
+  if (typeof v === 'object' && v !== null && 'tipo' in v) return v.conteudo
   // Lista de linhas com tempo relativo ou `\n` no valor: um Text por linha.
   if (Array.isArray(v))
     return (

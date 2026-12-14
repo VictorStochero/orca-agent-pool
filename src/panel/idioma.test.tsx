@@ -368,6 +368,49 @@ for (const [locale, tabela] of [
     assert.equal(detalhe('semreset', locale === 'en' ? 'Monthly' : 'Mensal'), null)
     assert.equal(detalhe('semreset', locale === 'en' ? 'Reset credits' : 'Créditos de reset'), null)
   })
+
+  test(`${locale}: vaga em uso com tarefa do worker real mostra título, atividade traduzida e botão Abrir terminal`, async () => {
+    const home = mkdtempSync(join(tmpdir(), 'painel-vaga-'))
+    try {
+      const p = paths(home)
+      const dir = join(p.vagas, 'codex.lock1')
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, 'dispatch'), 'ctx_real')
+      writeFileSync(join(dir, 'desde'), String(AGORA - 12 * 60_000))
+      const e = await montarEstado(
+        p,
+        cfg([conta('codex', { agente: 'codex' })]),
+        null,
+        {
+          ...AMBIENTE_VAZIO,
+          tarefas: new Map([
+            [
+              'ctx_real',
+              {
+                titulo: 'Escritor — #462 item 1',
+                worktree: 'marco1-462-a-imports-08',
+                atividade: 'working',
+                terminal: 'term_real',
+              },
+            ],
+          ]),
+        },
+        AGORA,
+      )
+      view = await mount(panel, { locale, host: hostCom(e) })
+      await abrir(view, 'codex')
+      assert.ok(view.find({ type: 'Text', text: 'Escritor — #462 item 1' }))
+      assert.ok(
+        view.find({
+          type: 'Text',
+          text: locale === 'en' ? /marco1-462-a-imports-08 · working · / : /marco1-462-a-imports-08 · trabalhando · /,
+        }),
+      )
+      assert.ok(view.find({ type: 'Button', text: locale === 'en' ? 'Open terminal' : 'Abrir terminal' }))
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
 }
 
 for (const [locale, tabela, pasta, cli] of [

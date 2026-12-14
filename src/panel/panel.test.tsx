@@ -1878,3 +1878,106 @@ test('pool: limite com dois resets, mensal sem data e créditos sem vencimento; 
   assert.equal(valorPor('Mensal'), '12%')
   assert.equal(valorPor('Créditos de reset'), '2 disponíveis')
 })
+
+test('pool: vaga com tarefa mostra título em negrito (texto puro), worktree · atividade · RelativeTime e botão Abrir terminal que some ao falhar', async () => {
+  const abertos: string[] = []
+  let retorno = { aberto: true }
+  const desdeIso = '2026-11-02T12:48:00Z'
+  const tituloTerceiro = 'Escritor — #462: <img src=x> **sem markdown**'
+  const e: Estado = {
+    ...estadoExemplo,
+    pool: {
+      ...estadoExemplo.pool,
+      contas: [
+        {
+          ...estadoExemplo.pool.contas[1],
+          usadas: 2,
+          ocupantes: [
+            {
+              dispatch: 'ctx_1',
+              desde: desdeIso,
+              tarefa: { titulo: tituloTerceiro, worktree: 'marco1-462-a-imports-08', atividade: 'working', terminal: 'term_1' },
+            },
+            { dispatch: 'res-provisoria', desde: desdeIso, tarefa: null },
+          ],
+        },
+      ],
+    },
+  }
+  const host = mockHost({
+    requests: {
+      'estado.ler': () => e,
+      'terminal.abrir': ({ terminal }) => {
+        abertos.push(terminal)
+        return retorno
+      },
+    },
+  })
+  view = await mount(panel, { host })
+  await abrir(view, 'codex')
+  const titulo = view.find({ type: 'Text', text: tituloTerceiro })
+  assert.ok(titulo)
+  assert.equal(titulo.props.weight, 'semibold')
+  assert.equal(view.find({ type: 'Markdown' }), null)
+  const meta = view.find({ type: 'Text', text: /marco1-462-a-imports-08 · trabalhando · / })
+  assert.ok(meta)
+  assert.equal(meta.props.size, 'xs')
+  assert.equal(meta.props.muted, true)
+  const rel = view.findAll({ type: 'RelativeTime' }).find(n => n.props.at === Date.parse(desdeIso))
+  assert.ok(rel)
+  assert.equal(rel.props.format, 'short')
+  // Reserva provisória ao lado aparece como id, sem botão próprio.
+  assert.ok(tem(view, POOL, /res-provisoria/))
+  const botoes = view.findAll({ type: 'Button', text: 'Abrir terminal' })
+  assert.equal(botoes.length, 1)
+
+  await view.press(botoes[0]!)
+  assert.deepEqual(abertos, ['term_1'])
+  assert.equal(view.findAll({ type: 'Button', text: 'Abrir terminal' }).length, 1)
+
+  // Quando o worker confirma que o terminal não existe mais, o botão some.
+  retorno = { aberto: false }
+  await view.press({ type: 'Button', text: 'Abrir terminal' })
+  assert.equal(view.find({ type: 'Button', text: 'Abrir terminal' }), null)
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.warnings, [])
+  assert.deepEqual(view.refusals, [])
+})
+
+test('pool: vaga com tarefa sem terminal omite o botão; vaga só com reserva provisória ou sem tarefa mostra o id como hoje', async () => {
+  const e: Estado = {
+    ...estadoExemplo,
+    pool: {
+      ...estadoExemplo.pool,
+      contas: [
+        {
+          ...estadoExemplo.pool.contas[1],
+          nome: 'sem-term',
+          usadas: 1,
+          ocupantes: [
+            {
+              dispatch: 'ctx_sem_term',
+              desde: '2026-11-02T12:48:00Z',
+              tarefa: { titulo: 'Tarefa sem terminal', worktree: 'wt-x', atividade: 'idle', terminal: null },
+            },
+          ],
+        },
+        {
+          ...estadoExemplo.pool.contas[1],
+          nome: 'provisoria',
+          usadas: 1,
+          ocupantes: [{ dispatch: 'res-99', desde: '2026-11-02T12:55:00Z', tarefa: null }],
+        },
+      ],
+    },
+  }
+  view = await mount(panel, { host: hostCom([], e) })
+  await abrir(view, 'sem-term')
+  assert.ok(view.find({ type: 'Text', text: 'Tarefa sem terminal' }))
+  assert.ok(view.find({ type: 'Text', text: /wt-x · parado · / }))
+  assert.equal(view.find({ type: 'Button', text: 'Abrir terminal' }), null)
+
+  await abrir(view, 'provisoria')
+  assert.ok(tem(view, POOL, /res-99/))
+  assert.equal(view.find({ type: 'Button', text: 'Abrir terminal' }), null)
+})

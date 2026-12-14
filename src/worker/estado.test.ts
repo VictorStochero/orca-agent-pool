@@ -299,3 +299,51 @@ test('teste_sem_saida: sem saida e sem filho usa o início da trava', async () =
   assert.equal((await estadoComTeste(5, agora - 6 * 60_000, null, agora)).length, 1)
   assert.equal((await estadoComTeste(5, agora - 2 * 60_000, null, agora)).length, 0)
 })
+
+test('ocupantes recebem a tarefa do Orca vinda do Ambiente; provisória e dispatch sem tarefa ficam sem tarefa', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'estado-'))
+  try {
+    const p = paths(home)
+    const c = structuredClone(PADRAO)
+    c.pool.contas.push({
+      nome: 'codex',
+      agente: 'codex',
+      config: null,
+      comando: null,
+      modelo: null,
+      vagas: 3,
+      peso: 1,
+      papeis: ['escritor'],
+      ativo: true,
+      origem: 'orca',
+    })
+    const agora = 1_800_000_000_000
+    for (const [n, dono] of [
+      [1, 'ctx_com_tarefa'],
+      [2, 'res-provisoria'],
+      [3, 'ctx_sem_tarefa'],
+    ] as const) {
+      const dir = join(p.vagas, `codex.lock${n}`)
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, 'dispatch'), dono)
+      writeFileSync(join(dir, 'desde'), String(agora - (dono.startsWith('res-') ? 2 : 12) * 60_000))
+    }
+    const tarefas = new Map([
+      ['ctx_com_tarefa', { titulo: 'Escritor — #462', worktree: 'marco1-08', atividade: 'working', terminal: 'term_1' }],
+      // Mesmo que alguém tente injetar em res-, reserva provisória nunca recebe tarefa.
+      ['res-provisoria', { titulo: 'Invalida', worktree: null, atividade: null, terminal: 'term_x' }],
+    ])
+    const e = await montarEstado(p, c, null, { ...AMBIENTE_VAZIO, tarefas }, agora)
+    const porDispatch = Object.fromEntries(e.pool.contas[0].ocupantes.map(o => [o.dispatch, o]))
+    assert.deepEqual(porDispatch.ctx_com_tarefa.tarefa, {
+      titulo: 'Escritor — #462',
+      worktree: 'marco1-08',
+      atividade: 'working',
+      terminal: 'term_1',
+    })
+    assert.equal(porDispatch['res-provisoria'].tarefa, null)
+    assert.equal(porDispatch.ctx_sem_tarefa.tarefa, null)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})

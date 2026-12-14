@@ -65,7 +65,16 @@ export type Cota = {
   motivo?: { tipo: 'pasta_ausente' | 'cli_ausente'; valor: string } | null
 }
 
-export type Ocupante = { dispatch: string | null; desde: string | null }
+/** Tarefa do Orca associada a um ocupante de vaga; o painel exibe `titulo` como texto puro e traduz `atividade`. */
+export type TarefaOcupante = {
+  titulo: string
+  worktree: string | null
+  atividade: string | null
+  /** Handle do terminal do worker no Orca (`term_…`); null quando ausente ou encerrado (esconde o botão). */
+  terminal: string | null
+}
+
+export type Ocupante = { dispatch: string | null; desde: string | null; tarefa?: TarefaOcupante | null }
 
 export type Conta = {
   nome: string
@@ -204,6 +213,8 @@ declare module 'orca' {
     'worktrees.conhecidos': { input: { caminhos: string[] }; output: { caminhos: string[] } }
     /** Mostra o worktree no Orca (`workspace.open`); `aberto: false` quando o Orca não conhece o caminho. Caminho vazio: erro `invalid_params`. */
     'worktree.abrir': { input: { caminho: string }; output: { aberto: boolean } }
+    /** Mostra o terminal do worker no Orca (`terminal.focus` ou `orca terminal switch`); `aberto: false` quando não existe ou não focou. Handle vazio: erro `invalid_params`. */
+    'terminal.abrir': { input: { terminal: string }; output: { aberto: boolean } }
     /** Ciclo de atualização enquanto o painel está aberto; resolve ao fechar ou a cada renovação. */
     'auto.assistir': { output: true }
     /** Hooks: um item por agente com hook (claude, codex). */
