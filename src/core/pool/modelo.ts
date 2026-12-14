@@ -32,7 +32,7 @@ export function medidaEfetiva(c: Conta, m: Medida): Medida {
     ...m,
     curta: l.curta ?? m.curta,
     longa: l.longa ?? m.longa,
-    resetCurtaTs: l.curta != null ? (l.resetCurtaTs ?? m.resetCurtaTs) : m.resetCurtaTs,
-    resetLongaTs: l.longa != null ? (l.resetLongaTs ?? m.resetLongaTs) : m.resetLongaTs,
+    resetCurtaTs: l.curta != null ? (l.resetCurtaTs ?? null) : m.resetCurtaTs,
+    resetLongaTs: l.longa != null ? (l.resetLongaTs ?? null) : m.resetLongaTs,
   }
 }

@@ -282,6 +282,39 @@ test('cota usa os resets do limite seguido quando a janela vem dele e preserva o
   }
 })
 
+test('janela que vem do limite sem reset próprio fica sem reset, não herda o da janela geral', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'estado-'))
+  try {
+    const c = structuredClone(PADRAO)
+    c.pool.contas.push({
+      config: null,
+      comando: null,
+      vagas: 1,
+      peso: 1,
+      papeis: [],
+      ativo: true,
+      origem: 'orca',
+      nome: 'cl',
+      agente: 'claude',
+      modelo: 'claude-fable-5-1',
+    })
+    const cl: Medida = {
+      conta: 'cl',
+      curta: 10,
+      longa: 20,
+      resetCurtaTs: 1000,
+      resetLongaTs: 2000,
+      estado: 'ok',
+      medidaTs: 1,
+      limites: [{ nome: 'Fable', curta: null, longa: 85, resetCurtaTs: null, resetLongaTs: null }],
+    }
+    const [conta] = (await montarEstado(paths(home), c, null, { ...AMBIENTE_VAZIO, medidas: [cl] }, 1)).pool.contas
+    assert.deepEqual([conta.cota?.longa, conta.cota?.reset_curta_ts, conta.cota?.reset_longa_ts], [85, 1000, null])
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 /** Estado com um teste em execução (trava do próprio processo) iniciado em `desdeTs` e, opcionalmente, com saída em `saidaTs`. */
 async function estadoComTeste(semSaidaMin: number | undefined, desdeTs: number, saidaTs: number | null, agora: number, filhoTs?: number) {
   const home = mkdtempSync(join(tmpdir(), 'estado-'))

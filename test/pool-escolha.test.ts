@@ -169,7 +169,7 @@ describe('limite seguido pelo modelo', () => {
   })
   it('escritor Claude com Fable usa a folga do Fable e informa o modelo', async () => {
     const c = cfg([conta('a', { modelo: 'claude-fable-5-1' }), conta('b')])
-    const fable = [{ nome: 'Fable', curta: null, longa: 20 }]
+    const fable = [{ nome: 'Fable', curta: null, longa: 20, resetLongaTs: agora + 84 * H }]
     const r = await rankearEscritores(c, [m('a', 10, 90, { limites: fable }), m('b', 10, 50)], novoP(), agora)
     assert.deepEqual(
       r.map(x => [x.conta, x.livre, x.modelo]),
