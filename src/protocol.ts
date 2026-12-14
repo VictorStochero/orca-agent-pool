@@ -29,17 +29,32 @@ export type TesteFila = {
   filho_ts: number | null
 }
 
+export type LimiteCota = {
+  nome: string
+  curta: number | null
+  longa: number | null
+  reset_curta_ts?: number | null
+  reset_longa_ts?: number | null
+}
+
 /** Cota da conta: 5h = janela curta, Semanal = janela longa (percentuais de 0 a 100). */
 export type Cota = {
   curta: number | null
   longa: number | null
+  /** Epoch em ms: quando cada janela volta a zero; null quando o provedor não informa. */
+  reset_curta_ts?: number | null
+  reset_longa_ts?: number | null
   /** null quando não há medida. */
   medida_ha_min: number | null
   /** Janela no limite de alerta: a regra fica só no worker. */
   alerta_curta: boolean
   alerta_longa: boolean
   /** Limites separados (ex.: Fable, grupos do antigravity); vazio quando não há. */
-  limites: { nome: string; curta: number | null; longa: number | null }[]
+  limites: LimiteCota[]
+  /** Janela mensal, quando o provedor informar. */
+  mensal?: { pct: number; reset_ts: number | null } | null
+  /** Créditos de reset disponíveis na conta, quando houver. */
+  creditos_reset?: { disponiveis: number; proximo_vence_ts: number | null } | null
   /** `sem_login` e `erro` pedem ação do usuário; `antiga` = medida com mais de 30 min; `sem_medida` = nada lido. */
   estado: 'ok' | 'sem_login' | 'erro' | 'antiga' | 'sem_medida' | 'nao_configurada'
   /** Comando que resolve (`sem_login`), quando houver. */

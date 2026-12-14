@@ -63,9 +63,9 @@ export function pastaDaConta(conta: Conta, home: string): string {
 }
 
 type RespostaUso = {
-  five_hour?: { utilization?: number }
-  seven_day?: { utilization?: number; resets_at?: string }
-  limits?: { kind?: string; percent?: number; scope?: { model?: { display_name?: string } | null } | null }[]
+  five_hour?: { utilization?: number; resets_at?: string | null }
+  seven_day?: { utilization?: number; resets_at?: string | null }
+  limits?: { kind?: string; percent?: number; resets_at?: string | null; scope?: { model?: { display_name?: string } | null } | null }[]
 }
 
 const arredondado = (n: unknown): number | null => {
@@ -73,21 +73,29 @@ const arredondado = (n: unknown): number | null => {
   return v === null ? null : Math.round(v)
 }
 
+const isoTs = (s: unknown): number | null => {
+  if (typeof s !== 'string' || !s) return null
+  const n = Date.parse(s)
+  return Number.isFinite(n) ? n : null
+}
+
 /** Interpreta o JSON de `/api/oauth/usage`; sem nenhum percentual válido devolve null. */
 export function medidaDaApi(json: RespostaUso, base: Medida): Medida | null {
   const curta = arredondado(json.five_hour?.utilization)
   const longa = arredondado(json.seven_day?.utilization)
   if (curta === null && longa === null) return null
-  const reset = Date.parse(json.seven_day?.resets_at ?? '')
   const limites = (Array.isArray(json.limits) ? json.limits : []).flatMap(l => {
     const nome = l?.kind === 'weekly_scoped' ? l.scope?.model?.display_name : null
-    return typeof nome === 'string' && nome ? [{ nome, curta: null, longa: arredondado(l.percent) }] : []
+    return typeof nome === 'string' && nome
+      ? [{ nome, curta: null, longa: arredondado(l.percent), resetCurtaTs: null, resetLongaTs: isoTs(l.resets_at) }]
+      : []
   })
   return {
     ...base,
     curta,
     longa,
-    resetLongaTs: Number.isFinite(reset) ? reset : null,
+    resetCurtaTs: isoTs(json.five_hour?.resets_at),
+    resetLongaTs: isoTs(json.seven_day?.resets_at),
     estado: 'ok',
     ...(limites.length ? { limites } : {}),
   }
@@ -100,7 +108,7 @@ export function medidaDoUsage(texto: string, base: Medida): Medida | null {
   if (!longa || Number(longa[1]) > 100 || (curta && Number(curta[1]) > 100)) return null
   const limites = [...texto.matchAll(/^Current week \((?!all models\))([^)]+)\):\s*(\d+(?:\.\d+)?)%/gm)]
     .filter(m => Number(m[2]) <= 100)
-    .map(m => ({ nome: m[1].trim(), curta: null, longa: Math.round(Number(m[2])) }))
+    .map(m => ({ nome: m[1].trim(), curta: null, longa: Math.round(Number(m[2])), resetCurtaTs: null, resetLongaTs: null }))
   return {
     ...base,
     curta: curta ? Math.round(Number(curta[1])) : null,
@@ -112,7 +120,15 @@ export function medidaDoUsage(texto: string, base: Medida): Medida | null {
 
 export async function medirClaude(conta: Conta, d: DependenciasMedida): Promise<Medida> {
   const dir = pastaDaConta(conta, d.home)
-  const base: Medida = { conta: conta.nome, curta: null, longa: null, resetLongaTs: null, estado: 'sem_login', medidaTs: d.agora }
+  const base: Medida = {
+    conta: conta.nome,
+    curta: null,
+    longa: null,
+    resetCurtaTs: null,
+    resetLongaTs: null,
+    estado: 'sem_login',
+    medidaTs: d.agora,
+  }
   const semLogin = (): Medida => ({ ...base, acao: `CLAUDE_CONFIG_DIR=${/\s/.test(dir) ? JSON.stringify(dir) : dir} claude auth login` })
   const lerToken = (): string | null => {
     try {

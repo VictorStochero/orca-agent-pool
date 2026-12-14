@@ -21,16 +21,50 @@ function formaValida(medida: Medida | undefined): medida is Medida {
     if (!medida || !Number.isFinite(medida.medidaTs)) return false
     if (!['ok', 'erro', 'sem_login', 'sem_medida'].includes(medida.estado)) return false // `nao_configurada` nunca é gravada
     const valido = (n: unknown) => n === null || percentual(n) !== null // o cache aceita "sem medida" (null)
+    const tsOpcional = (n: unknown) => n === undefined || n === null || Number.isFinite(n)
+    const tsNulo = (n: unknown) => n === null || Number.isFinite(n)
     if (![medida.curta, medida.longa].every(valido)) return false
     if (
       medida.limites !== undefined &&
       !(
         Array.isArray(medida.limites) &&
-        medida.limites.every(l => typeof l?.nome === 'string' && l.nome !== '' && valido(l.curta) && valido(l.longa))
+        medida.limites.every(
+          l =>
+            typeof l?.nome === 'string' &&
+            l.nome !== '' &&
+            valido(l.curta) &&
+            valido(l.longa) &&
+            tsOpcional(l.resetCurtaTs) &&
+            tsOpcional(l.resetLongaTs),
+        )
       )
     )
       return false
-    return medida.resetLongaTs === null || Number.isFinite(medida.resetLongaTs)
+    if (
+      medida.mensal !== undefined &&
+      !(
+        medida.mensal !== null &&
+        typeof medida.mensal === 'object' &&
+        !Array.isArray(medida.mensal) &&
+        percentual(medida.mensal.pct) !== null &&
+        tsNulo(medida.mensal.resetTs)
+      )
+    )
+      return false
+    if (
+      medida.creditosReset !== undefined &&
+      !(
+        medida.creditosReset !== null &&
+        typeof medida.creditosReset === 'object' &&
+        !Array.isArray(medida.creditosReset) &&
+        typeof medida.creditosReset.disponiveis === 'number' &&
+        Number.isInteger(medida.creditosReset.disponiveis) &&
+        medida.creditosReset.disponiveis > 0 &&
+        tsNulo(medida.creditosReset.proximoVenceTs)
+      )
+    )
+      return false
+    return tsOpcional(medida.resetCurtaTs) && tsNulo(medida.resetLongaTs)
   } catch {
     return false
   }
@@ -84,6 +118,7 @@ const naoConfigurada = (conta: Conta, d: DependenciasMedida, motivo: string): Me
   medidaTs: d.agora,
   curta: null,
   longa: null,
+  resetCurtaTs: null,
   resetLongaTs: null,
   estado: 'nao_configurada',
   erro: motivo,
@@ -119,6 +154,7 @@ export async function medirTodas(
       medidaTs: d.agora,
       curta: null,
       longa: null,
+      resetCurtaTs: null,
       resetLongaTs: null,
       estado: falhouOrca ? 'erro' : 'sem_medida',
       ...nativas?.get(conta.agente),

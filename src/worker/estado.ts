@@ -34,11 +34,21 @@ function cota(m: Medida | undefined, agoraMs: number): Cota | null {
   return {
     curta: m.curta,
     longa: m.longa,
+    reset_curta_ts: m.resetCurtaTs ?? null,
+    reset_longa_ts: m.resetLongaTs ?? null,
     medida_ha_min: min,
     // Mesmo corte do pool: no teto exato a conta segue apta e sem alerta.
     alerta_curta: (m.curta ?? 0) > CURTA_MAX,
     alerta_longa: (m.longa ?? 0) > LONGA_MAX,
-    limites: m.limites ?? [],
+    limites: (m.limites ?? []).map(l => ({
+      nome: l.nome,
+      curta: l.curta,
+      longa: l.longa,
+      reset_curta_ts: l.resetCurtaTs ?? null,
+      reset_longa_ts: l.resetLongaTs ?? null,
+    })),
+    mensal: m.mensal ? { pct: m.mensal.pct, reset_ts: m.mensal.resetTs } : null,
+    creditos_reset: m.creditosReset ? { disponiveis: m.creditosReset.disponiveis, proximo_vence_ts: m.creditosReset.proximoVenceTs } : null,
     estado,
     acao: m.acao ?? null,
     erro: m.erro ?? null,

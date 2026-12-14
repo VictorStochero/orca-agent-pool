@@ -20,6 +20,10 @@ function estadoDe(r: { status?: string; error?: string; usageMetadata?: Metadado
 const congelada = (m?: Metadados) =>
   m?.failureKind === 'missing-credentials' && typeof m.retryAtMs === 'number' && m.retryAtMs >= Number.MAX_SAFE_INTEGER
 
+const ts = (n: unknown): number | null => (typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : null)
+
+type JanelaOrca = { usedPercent?: number; resetsAt?: number | null } | null
+
 export async function medirOrca(orca: OrcaCli): Promise<Map<string, CotaOrca>> {
   let dados: { rateLimits?: Record<string, unknown> }
   try {
@@ -40,9 +44,12 @@ export async function medirOrca(orca: OrcaCli): Promise<Map<string, CotaOrca>> {
       provider: string
       status?: string
       error?: string
-      session?: { usedPercent?: number }
-      weekly?: { usedPercent?: number; resetsAt?: number }
-      buckets?: { group?: string; usedPercent?: number; windowMinutes?: number }[]
+      session?: JanelaOrca
+      weekly?: JanelaOrca
+      fableWeekly?: JanelaOrca
+      monthly?: JanelaOrca
+      buckets?: { group?: string; usedPercent?: number; windowMinutes?: number; resetsAt?: number | null }[]
+      rateLimitResetCredits?: { availableCount?: number; nextExpiresAt?: number | null } | null
       usageMetadata?: Metadados
     }
     const ok = r.status === 'ok'
@@ -52,18 +59,38 @@ export async function medirOrca(orca: OrcaCli): Promise<Map<string, CotaOrca>> {
     const grupos = new Map<string, Limite>()
     for (const b of ok && Array.isArray(r.buckets) ? r.buckets : []) {
       if (typeof b?.group !== 'string' || !b.group || (b.windowMinutes !== 300 && b.windowMinutes !== 10080)) continue
-      const g = grupos.get(b.group) ?? { nome: b.group, curta: null, longa: null }
-      g[b.windowMinutes === 300 ? 'curta' : 'longa'] = percentual(b.usedPercent)
+      const g = grupos.get(b.group) ?? { nome: b.group, curta: null, longa: null, resetCurtaTs: null, resetLongaTs: null }
+      if (b.windowMinutes === 300) {
+        g.curta = percentual(b.usedPercent)
+        g.resetCurtaTs = ts(b.resetsAt)
+      } else {
+        g.longa = percentual(b.usedPercent)
+        g.resetLongaTs = ts(b.resetsAt)
+      }
       grupos.set(b.group, g)
     }
+    const limites: Limite[] = grupos.size >= 2 ? [...grupos.values()] : []
+    const fable = ok ? percentual(r.fableWeekly?.usedPercent) : null
+    if (fable !== null && !limites.some(l => l.nome.toLowerCase() === 'fable'))
+      limites.push({ nome: 'Fable', curta: null, longa: fable, resetCurtaTs: null, resetLongaTs: ts(r.fableWeekly?.resetsAt) })
+    const mensalPct = ok ? percentual(r.monthly?.usedPercent) : null
+    const mensal = mensalPct === null ? undefined : { pct: mensalPct, resetTs: ts(r.monthly?.resetsAt) }
+    const disp = ok ? r.rateLimitResetCredits?.availableCount : undefined
+    const creditosReset =
+      typeof disp === 'number' && Number.isInteger(disp) && disp > 0
+        ? { disponiveis: disp, proximoVenceTs: ts(r.rateLimitResetCredits?.nextExpiresAt) }
+        : undefined
     const provedor = r.provider || chave
-    const estado = estadoDe(r, curta !== null || longa !== null)
+    const estado = estadoDe(r, curta !== null || longa !== null || mensal !== undefined || limites.length > 0)
     const acao = CONFERIR_LOGIN[provedor]
     medidas.set(provedor, {
       curta,
       longa,
-      ...(grupos.size >= 2 ? { limites: [...grupos.values()] } : {}),
-      resetLongaTs: ok && typeof r.weekly?.resetsAt === 'number' && Number.isFinite(r.weekly.resetsAt) ? r.weekly.resetsAt : null,
+      ...(limites.length ? { limites } : {}),
+      ...(mensal ? { mensal } : {}),
+      ...(creditosReset ? { creditosReset } : {}),
+      resetCurtaTs: ok ? ts(r.session?.resetsAt) : null,
+      resetLongaTs: ok ? ts(r.weekly?.resetsAt) : null,
       estado,
       ...(estado === 'sem_login' && congelada(r.usageMetadata) && { erro: 'orca_congelada', ...(acao && { acao }) }),
     })

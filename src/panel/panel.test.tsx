@@ -1756,3 +1756,46 @@ test('Configurações > Contas em inglês: campo Model e dica em inglês', async
   assert.ok(view.find({ type: 'Input', label: 'Model' }))
   assert.ok(view.find({ type: 'IconButton', label: /Fable.*Gemini 4 Argon.*default/s }))
 })
+
+test('pool: limite com dois resets, mensal sem data e créditos sem vencimento; "Zera" não aparece', async () => {
+  const agora = new Date(2026, 11, 14, 13, 10, 0).getTime()
+  const hoje1606 = new Date(2026, 11, 14, 16, 6, 0).getTime()
+  const sex2000 = new Date(2026, 11, 18, 20, 0, 0).getTime()
+  const e: Estado = {
+    ...estadoExemplo,
+    gerado_em: new Date(agora).toISOString(),
+    pool: {
+      ...estadoExemplo.pool,
+      contas: [
+        {
+          ...estadoExemplo.pool.contas[1],
+          nome: 'agy',
+          agente: 'antigravity',
+          cota: {
+            curta: 12,
+            longa: 88,
+            reset_curta_ts: hoje1606,
+            reset_longa_ts: sex2000,
+            medida_ha_min: 1,
+            alerta_curta: false,
+            alerta_longa: true,
+            estado: 'ok',
+            limites: [{ nome: 'Gemini Models', curta: 12, longa: 88, reset_curta_ts: hoje1606, reset_longa_ts: sex2000 }],
+            mensal: { pct: 12, reset_ts: null },
+            creditos_reset: { disponiveis: 2, proximo_vence_ts: null },
+          },
+        },
+      ],
+    },
+  }
+  view = await mount(panel, { host: hostCom([], e) })
+  await abrir(view, 'agy')
+  assert.equal(view.find({ text: /Zera/i }), null)
+  const valorPor = (rotulo: string) => {
+    for (let i = 0; i < 20; i++) if (rotuloDe(view!, 'agy', i) === rotulo) return valorDe(view!, 'agy', i)
+    return null
+  }
+  assert.equal(valorPor('Gemini Models'), '5h 12% · Semanal 88% · reset 5h 16:06, semana sex. 20:00')
+  assert.equal(valorPor('Mensal'), '12%')
+  assert.equal(valorPor('Créditos de reset'), '2 disponíveis')
+})

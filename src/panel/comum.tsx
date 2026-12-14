@@ -156,13 +156,17 @@ export function Arquivos({ titulo, lista }: { titulo: string; lista: readonly st
   )
 }
 
+/** Texto acompanhado de um tempo relativo que o Orca mantém atualizado (ex.: linha de Reset no Pool). */
+export type ParteRelativa = { antes: string; rel: RelativeTimeCell; depois?: string }
+export type ValorDetalhe = string | number | RelativeTimeCell | ParteRelativa | ParteRelativa[]
 /**
- * Detalhe: [rótulo, valor, íntegro?]; o valor pode ser um tempo relativo, que o Orca mantém atualizado. `íntegro` = sem quebra
- * opcional (valor para copiar e colar no terminal). Texto longo aparece numa linha cortada, com "ver mais".
+ * Detalhe: [rótulo, valor, íntegro?]; o valor pode ser um tempo relativo (ou texto com ele), que o Orca mantém atualizado.
+ * `íntegro` = sem quebra opcional (valor para copiar e colar no terminal ou datas/horários). Texto longo aparece numa linha cortada, com "ver mais".
  */
-export type Detalhe = [string, string | number | RelativeTimeCell, boolean?]
+export type Detalhe = [string, ValorDetalhe, boolean?]
 /** Linha de detalhe condicional: some quando o valor é vazio ou falso. */
-export const se = (rotulo: string, valor: string | false | null | undefined): Detalhe[] => (valor ? [[rotulo, valor]] : [])
+export const se = (rotulo: string, valor: ValorDetalhe | false | null | undefined, integro?: boolean): Detalhe[] =>
+  !valor || (Array.isArray(valor) && valor.length === 0) ? [] : integro ? [[rotulo, valor, true]] : [[rotulo, valor]]
 export type Linha = { key: string; cells: Record<string, TableCell>; detalhes: Detalhe[] }
 type Coluna = {
   key: string
@@ -196,8 +200,16 @@ function maiusculas(s: string): string {
   }
 }
 
-function Valor({ v, truncar, quebrar, ...props }: { v: TableCell | RelativeTimeCell; truncar?: boolean; quebrar?: boolean } & TextProps) {
-  // `\n` no valor: um Text por linha.
+function Valor({ v, truncar, quebrar, ...props }: { v: TableCell | ValorDetalhe; truncar?: boolean; quebrar?: boolean } & TextProps) {
+  // Lista de linhas com tempo relativo ou `\n` no valor: um Text por linha.
+  if (Array.isArray(v))
+    return (
+      <Box gap="none">
+        {v.map(item => (
+          <Valor key={`${item.antes}#${item.rel.at}`} v={item} truncar={truncar} quebrar={quebrar} {...props} />
+        ))}
+      </Box>
+    )
   if (typeof v === 'string' && v.includes('\n'))
     return (
       <Box gap="none">
@@ -205,6 +217,14 @@ function Valor({ v, truncar, quebrar, ...props }: { v: TableCell | RelativeTimeC
           <Valor key={linha} v={linha} truncar={truncar} quebrar={quebrar} {...props} />
         ))}
       </Box>
+    )
+  if (typeof v === 'object' && v !== null && 'rel' in v)
+    return (
+      <Text {...props} truncate={truncar}>
+        {v.antes}
+        <RelativeTime at={v.rel.at} format={v.rel.format} />
+        {v.depois ?? ''}
+      </Text>
     )
   return (
     <Text {...props} truncate={truncar}>

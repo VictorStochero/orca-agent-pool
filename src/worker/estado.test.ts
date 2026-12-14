@@ -86,14 +86,41 @@ test('cota: limites separados passam para a cota; ausentes viram lista vazia', a
       origem: 'orca',
     })
     const limites = [
-      { nome: 'Gemini', curta: 80, longa: 10 },
+      { nome: 'Gemini', curta: 80, longa: 10, resetCurtaTs: 1000, resetLongaTs: 2000 },
       { nome: 'Argon', curta: null, longa: 79 },
     ]
-    const m: Medida = { conta: 'a', curta: 0, longa: 0, resetLongaTs: null, estado: 'ok', medidaTs: 1, limites }
+    const m: Medida = {
+      conta: 'a',
+      curta: 0,
+      longa: 0,
+      resetCurtaTs: 3000,
+      resetLongaTs: 4000,
+      mensal: { pct: 12, resetTs: 5000 },
+      creditosReset: { disponiveis: 3, proximoVenceTs: 6000 },
+      estado: 'ok',
+      medidaTs: 1,
+      limites,
+    }
     const cota = (await montarEstado(paths(home), c, null, { ...AMBIENTE_VAZIO, medidas: [m] }, 1)).pool.contas[0].cota
-    assert.deepEqual(cota?.limites, limites)
+    assert.deepEqual(cota?.limites, [
+      { nome: 'Gemini', curta: 80, longa: 10, reset_curta_ts: 1000, reset_longa_ts: 2000 },
+      { nome: 'Argon', curta: null, longa: 79, reset_curta_ts: null, reset_longa_ts: null },
+    ])
+    assert.equal(cota?.reset_curta_ts, 3000)
+    assert.equal(cota?.reset_longa_ts, 4000)
+    assert.deepEqual(cota?.mensal, { pct: 12, reset_ts: 5000 })
+    assert.deepEqual(cota?.creditos_reset, { disponiveis: 3, proximo_vence_ts: 6000 })
     delete m.limites
-    assert.deepEqual((await montarEstado(paths(home), c, null, { ...AMBIENTE_VAZIO, medidas: [m] }, 1)).pool.contas[0].cota?.limites, [])
+    delete m.resetCurtaTs
+    delete m.mensal
+    delete m.creditosReset
+    m.resetLongaTs = null
+    const semExtras = (await montarEstado(paths(home), c, null, { ...AMBIENTE_VAZIO, medidas: [m] }, 1)).pool.contas[0].cota
+    assert.deepEqual(semExtras?.limites, [])
+    assert.equal(semExtras?.reset_curta_ts, null)
+    assert.equal(semExtras?.reset_longa_ts, null)
+    assert.equal(semExtras?.mensal, null)
+    assert.equal(semExtras?.creditos_reset, null)
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

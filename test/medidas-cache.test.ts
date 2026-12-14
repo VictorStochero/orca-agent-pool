@@ -249,6 +249,41 @@ test('limites separados: válidos sobrevivem à gravação; inválidos invalidam
   }
 })
 
+test('cache: novos campos (resetCurtaTs, resets de limite, mensal, creditosReset) sobrevivem; cache antigo segue válido; inválidos descartados', () => {
+  const home = mkdtempSync(join(tmpdir(), 'cache-novos-'))
+  try {
+    const p = paths(home)
+    mkdirSync(p.medidas, { recursive: true })
+    const m = (conta: string, extra: object) => ({ conta, curta: 1, longa: 2, resetLongaTs: null, estado: 'ok', medidaTs: 1, ...extra })
+    writeFileSync(
+      join(p.medidas, 'contas.json'),
+      JSON.stringify({
+        antiga: m('antiga', { limites: [{ nome: 'Fable', curta: null, longa: 10 }] }),
+        completa: m('completa', {
+          resetCurtaTs: 1797276026000,
+          limites: [{ nome: 'Fable', curta: null, longa: 0, resetCurtaTs: null, resetLongaTs: 1797634800000 }],
+          mensal: { pct: 12, resetTs: 1798772400000 },
+          creditosReset: { disponiveis: 3, proximoVenceTs: 1797397140000 },
+        }),
+        resetCurtaRuim: m('resetCurtaRuim', { resetCurtaTs: 'x' }),
+        limiteResetRuim: m('limiteResetRuim', { limites: [{ nome: 'Fable', curta: null, longa: 0, resetLongaTs: 'x' }] }),
+        mensalPctRuim: m('mensalPctRuim', { mensal: { pct: 150, resetTs: null } }),
+        mensalNulo: m('mensalNulo', { mensal: null }),
+        credZero: m('credZero', { creditosReset: { disponiveis: 0, proximoVenceTs: null } }),
+        credVenceRuim: m('credVenceRuim', { creditosReset: { disponiveis: 2, proximoVenceTs: 'x' } }),
+      }),
+    )
+    assert.deepEqual(
+      medidasGravadas(p)
+        .map(x => x.conta)
+        .sort(),
+      ['antiga', 'completa'],
+    )
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test('medir só uma conta consulta só ela e mantém no cache a medida das outras', async () => {
   const home = mkdtempSync(join(tmpdir(), 'cache-solo-'))
   try {
