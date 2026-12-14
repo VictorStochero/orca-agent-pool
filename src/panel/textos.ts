@@ -148,6 +148,8 @@ const pt = {
     intervalo: 'Atualizar a cada (segundos)',
     dica: 'Coleta local feita pelo worker, sem IA e sem gastar tokens; valores baixos só aumentam o uso de CPU.',
     invalido: (min: number, max: number) => `Informe um número inteiro de ${min} a ${max}.`,
+    notificar: 'Notificar pelo sistema',
+    notificarDica: 'Teste parado ou sem saída, conta sem login e cota acima do alerta.',
   },
 
   fila: {
@@ -469,6 +471,8 @@ const en: typeof pt = {
     intervalo: 'Refresh every (seconds)',
     dica: 'The worker collects local data without AI or tokens; shorter intervals increase CPU usage.',
     invalido: (min, max) => `Enter a whole number from ${min} to ${max}.`,
+    notificar: 'Notify through the system',
+    notificarDica: 'Stopped or silent test, account signed out and quota over the alert.',
   },
   fila: {
     titulo: 'Queued tests',

@@ -1336,6 +1336,30 @@ test('Configurações > Painel: intervalo de atualização (15 a 3600 s) grava n
   assert.deepEqual(view.refusals, [])
 })
 
+test('Configurações > Painel: "Notificar pelo sistema" vem ligado, grava no storage ao alternar e lê o valor guardado', async () => {
+  const host = mockHost({ capabilities: ['storage:own'], requests: { 'estado.ler': () => estadoExemplo } })
+  view = await mount(panel, { host })
+  await abrir(view, 'painel')
+  assert.equal(view.valueOf({ label: 'Notificar pelo sistema' }), true)
+  assert.ok(view.find({ text: 'Teste parado ou sem saída, conta sem login e cota acima do alerta.' }))
+  await view.toggle({ label: 'Notificar pelo sistema' })
+  assert.equal(host.data().storage['notificacoes.sistema'], false)
+  assert.equal(view.valueOf({ label: 'Notificar pelo sistema' }), false)
+  await view.toggle({ label: 'Notificar pelo sistema' })
+  assert.equal(host.data().storage['notificacoes.sistema'], true)
+  assert.deepEqual(view.refusals, [])
+  await view.unmount()
+
+  const desligado = mockHost({
+    capabilities: ['storage:own'],
+    storage: { 'notificacoes.sistema': false },
+    requests: { 'estado.ler': () => estadoExemplo },
+  })
+  view = await mount(panel, { host: desligado })
+  await abrir(view, 'painel')
+  assert.equal(view.valueOf({ label: 'Notificar pelo sistema' }), false)
+})
+
 test('o painel guarda o idioma do Orca no storage para o worker traduzir as notificações do sistema', async () => {
   const host = mockHost({ capabilities: ['storage:own'], requests: { 'estado.ler': () => estadoExemplo } })
   view = await mount(panel, { host, locale: 'pt-BR' })
