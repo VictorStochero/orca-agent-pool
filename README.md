@@ -125,7 +125,7 @@ Everything is editable in the panel, except `fila.espera_max_s`, which is set on
 | `conta.<name>.adicionar` / `.remover` | agent id or `auto` / `1` | add a custom account / remove one |
 
 ## What it changes on your machine
-The plugin runs as a **trusted worker** (Node.js with your user's access) and uses the plugin's own storage (`storage:own`). It never installs or downloads an agent. Activation writes only its own folder; everything else is written only when you press **Install** on a requirement:
+The plugin runs as a **trusted worker** (Node.js with your user's access) and uses the plugin's own storage (`storage:own`), desktop notifications (`notifications:show`: a stopped test, a test with no output, an account signed out, an active account over its quota alert; each once per occurrence, off with **Notify through the system** in Settings → Panel), and Orca's workspaces (`workspace:read` and `workspace:write`: **Open worktree** in a queued test's details shows that worktree in Orca). It never installs or downloads an agent. Activation writes only its own folder; everything else is written only when you press **Install** on a requirement:
 
 | Where | What | Written | How to undo |
 |---|---|---|---|

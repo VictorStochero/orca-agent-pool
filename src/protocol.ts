@@ -147,6 +147,9 @@ export type IdInstalavel = Exclude<IdRequisito, 'orca'>
 
 /** Chave do storage com o intervalo da atualização automática: o painel grava, o worker lê e reprograma. */
 export const CHAVE_INTERVALO = 'atualizacao.intervalo_s'
+/** Chaves do storage que o painel grava e o worker lê: interruptor das notificações do sistema (ausente = ligado) e o idioma do painel (BCP-47). */
+export const CHAVE_NOTIFICAR = 'notificacoes.sistema'
+export const CHAVE_IDIOMA = 'painel.idioma'
 /** Faixa do intervalo, em segundos. */
 export const INTERVALO_S = { padrao: 60, min: 15, max: 3600 }
 
@@ -197,6 +200,10 @@ declare module 'orca' {
      * Recusa do validador ou config ilegível: erro `config_recusada`.
      */
     'config.gravar': { input: { valores: Record<string, string> }; output: Estado }
+    /** Dos `caminhos` de worktree, os que o Orca lista como workspace local; erro do Orca (sem permissão, fora do ar) sobe ao painel, que esconde o botão. */
+    'worktrees.conhecidos': { input: { caminhos: string[] }; output: { caminhos: string[] } }
+    /** Mostra o worktree no Orca (`workspace.open`); `aberto: false` quando o Orca não conhece o caminho. Caminho vazio: erro `invalid_params`. */
+    'worktree.abrir': { input: { caminho: string }; output: { aberto: boolean } }
     /** Ciclo de atualização enquanto o painel está aberto; resolve ao fechar ou a cada renovação. */
     'auto.assistir': { output: true }
     /** Hooks: um item por agente com hook (claude, codex). */

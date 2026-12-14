@@ -2,9 +2,11 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSy
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { mock } from 'node:test'
-import { afterEach, assert, mountWorker as montarWorker, test } from 'orca/testing'
+import { afterEach, assert, mockHost, mountWorker as montarWorker, test } from 'orca/testing'
 import { guardarCasaReal } from '../../test/helpers/casa.ts'
 import { versao } from '../core/index.ts'
+import { paths } from '../core/paths.ts'
+import { publicar } from '../core/trava.ts'
 import { criarCiclo, intervaloMs } from './ciclo.ts'
 import * as main from './main.ts'
 import { criarRequisitos, versaoAtende } from './requisitos.ts'
@@ -47,8 +49,8 @@ const ativado = (w: Awaited<ReturnType<typeof montarWorker>>) =>
 // Só promessas encadeadas separam o pedido do handler: um turno do laço de eventos garante que ele já entrou.
 const turno = () => new Promise<void>(r => setImmediate(r))
 
-async function mountWorker(modulo: typeof main) {
-  const w = await montarWorker(modulo)
+async function mountWorker(modulo: typeof main, opcoes?: Parameters<typeof montarWorker>[1]) {
+  const w = await montarWorker(modulo, opcoes)
   await ativado(w)
   assert.ok(w.posts.length >= 1, 'ativação terminou antes de restaurar o ambiente')
   return w
@@ -946,5 +948,86 @@ test('hook do Codex da 1.0.10 (timeout 10) é desatualizado; Instalar troca o gr
   assert.equal((await w.request('hooks.estado'))[1].estado, 'instalado')
   assert.deepEqual(JSON.parse(readFileSync(arquivo, 'utf8')).hooks.PreToolUse, [grupo(15)])
   assert.equal(readFileSync(join(casa, '.codex', 'config.toml'), 'utf8'), toml)
+  await w.deactivate()
+})
+
+// --- notificações do sistema ---
+/** Teste em execução há 1 h e sem saída há 30 min: o alerta `teste_sem_saida` (limite padrão de 5 min) já vale na ativação. */
+const publicarTesteSemSaida = () => {
+  const agora = Date.now()
+  publicar(join(paths(casa).fila, 'global', '1'), {
+    pid: process.pid,
+    inicio: agora - 3_600_000,
+    projeto: 'marco1',
+    fila: 'global',
+    saida: { ts: agora - 30 * 60_000, linha: 'x', linhas: 1, pct: null, feitos: null, total: null, passou: null, falhou: null },
+  })
+}
+
+test('notificações: teste sem saída avisa o desktop uma vez, no idioma do painel, e não repete a cada coleta', async () => {
+  novaCasa()
+  publicarTesteSemSaida()
+  const host = mockHost({ storage: { 'painel.idioma': 'pt-BR' } })
+  const w = await mountWorker(main, { host })
+  await ate(() => host.callsOf('notifications.show').length > 0)
+  await w.request('cotas.medir')
+  await w.request('cotas.medir')
+  assert.deepEqual(host.callsOf('notifications.show'), [
+    { title: 'Teste sem saída há 30 min', body: `pid ${process.pid} em marco1. Confira se travou.` },
+  ])
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('notificações: sem idioma guardado usa o do processo, e interruptor desligado no storage não notifica', async () => {
+  novaCasa()
+  publicarTesteSemSaida()
+  const host = mockHost({ storage: { 'notificacoes.sistema': false } })
+  const w = await mountWorker(main, { host })
+  await w.request('cotas.medir')
+  assert.deepEqual(host.callsOf('notifications.show'), [])
+  await w.deactivate()
+})
+
+// --- "Abrir worktree" ---
+const linhaOrca = (id: string, path: string, hostId: string | null = 'local') => ({
+  id,
+  name: id,
+  kind: 'worktree' as const,
+  path,
+  branch: 'main',
+  hostId,
+})
+const comWorkspaces = (workspaces: ReturnType<typeof linhaOrca>[]) => {
+  const host = mockHost()
+  host.respond('workspace.list', { workspaces, truncated: false })
+  host.respond('workspace.open', { opened: true })
+  return host
+}
+
+test('worktrees.conhecidos devolve só os caminhos que o Orca lista, na máquina local, sem chamar o Orca com lista vazia', async () => {
+  novaCasa()
+  const host = comWorkspaces([linhaOrca('w1', '/work/a'), linhaOrca('w2', '/work/ssh', 'ssh:servidor'), linhaOrca('w3', '/work/b/')])
+  const w = await mountWorker(main, { host })
+  assert.deepEqual(await w.request('worktrees.conhecidos', { caminhos: ['/work/a', '/work/b', '/work/ssh', '/work/nao-existe'] }), {
+    caminhos: ['/work/a', '/work/b'],
+  })
+  const antes = host.callsOf('workspace.list').length
+  assert.deepEqual(await w.request('worktrees.conhecidos', { caminhos: [] }), { caminhos: [] })
+  assert.equal(host.callsOf('workspace.list').length, antes)
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('worktree.abrir acha o workspace pelo caminho e o mostra no Orca; caminho desconhecido não abre nada e responde aberto:false', async () => {
+  novaCasa()
+  const host = comWorkspaces([linhaOrca('w1', '/work/a')])
+  const w = await mountWorker(main, { host })
+  assert.deepEqual(await w.request('worktree.abrir', { caminho: '/work/a' }), { aberto: true })
+  assert.deepEqual(host.callsOf('workspace.open'), [{ workspaceId: 'w1' }])
+  assert.deepEqual(await w.request('worktree.abrir', { caminho: '/work/outro' }), { aberto: false })
+  assert.equal(host.callsOf('workspace.open').length, 1)
+  await assert.rejects(w.request('worktree.abrir', { caminho: '' }), /invalid|caminho/i)
+  assert.deepEqual(w.refusals, [])
   await w.deactivate()
 })

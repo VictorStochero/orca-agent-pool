@@ -1,7 +1,7 @@
 // Worker do plugin: casca fina sobre o núcleo. Serve o painel e mede a cota no ciclo; lançador, skill e hooks só se instalam pelo clique em Requisitos.
 import { existsSync, type FSWatcher, mkdirSync, rmSync, watch } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { atualizarConfig, carregar, ErroConfig, PADRAO } from '../core/config.ts'
@@ -17,7 +17,8 @@ import { ramLivreGb } from '../core/pool/memoria.ts'
 import { encerradoNoOrca, recuperar } from '../core/pool/vagas.ts'
 import type { Config } from '../core/tipos.ts'
 import { AGENTES_HOOK, type AgenteHook, removerHooks } from '../hooks/comum.ts'
-import { CHAVE_INTERVALO } from '../protocol.ts'
+import { CHAVE_IDIOMA, CHAVE_INTERVALO, CHAVE_NOTIFICAR } from '../protocol.ts'
+import { criarAvisos } from './avisos.ts'
 import { criarCiclo, intervaloMs } from './ciclo.ts'
 import { AMBIENTE_VAZIO, type Ambiente, montarEstado } from './estado.ts'
 import { configOuNull, criarInstalacao, falha } from './instalacao.ts'
@@ -25,6 +26,8 @@ import { criarRequisitos } from './requisitos.ts'
 import { removerSkill } from './skill.ts'
 
 const DEBOUNCE_MS = 300
+// Com o painel fechado não há coleta; o relógio relê só o disco (fila) e a última medição, sem medir.
+const AVISOS_MS = 60_000
 const RAIZ_PLUGIN = fileURLToPath(new URL('../../', import.meta.url))
 
 const mensagem = (e: unknown) => (e instanceof Error ? e.message : String(e))
@@ -35,6 +38,7 @@ const observadores: FSWatcher[] = []
 const inscricoes: { dispose(): void }[] = []
 let adiado: ReturnType<typeof setTimeout> | undefined
 let vigia: ReturnType<typeof criarCiclo> | undefined
+let relogioAvisos: ReturnType<typeof setInterval> | undefined
 
 export default function activate(orca: OrcaWorkerApi): void {
   const home = homedir()
@@ -66,6 +70,26 @@ export default function activate(orca: OrcaWorkerApi): void {
     return montarEstado(p, c, erro, ambiente)
   }
   const avisar = () => orca.panels.post('estado.mudou', { em: Date.now() })
+
+  // --- notificações do sistema: o painel guarda o interruptor e o idioma; o worker não tem `env.locale` ---
+  const notificar = criarAvisos({
+    mostrar: a => orca.host.call('notifications.show', { title: a.titulo, body: a.corpo }),
+    erro: orca.log,
+    ligado: async () => (await orca.storage.get(CHAVE_NOTIFICAR)) !== false,
+    idioma: async () => {
+      const v = await orca.storage.get(CHAVE_IDIOMA)
+      return typeof v === 'string' && v ? v : Intl.DateTimeFormat().resolvedOptions().locale
+    },
+  })
+  const verificarAvisos = async () => {
+    // Config ilegível: o estado cairia no padrão e, ao voltar, repetiria os avisos.
+    if (desinstalado || !configOuNull(p)) return
+    try {
+      await notificar(await estado())
+    } catch (e) {
+      orca.log(`notificações: ${mensagem(e)}`)
+    }
+  }
 
   // --- instalação (só pelos botões do painel) ---
   const rodarOrca = async (args: string[]) => {
@@ -111,6 +135,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       // `diagnostics` precisa do app em execução; o `--version` responde mesmo com o Orca fechado.
       orca: { rodando: ramGb !== null, versao: v.code === 0 ? (/\d+\.\d+\.\d+\S*/.exec(v.stdout)?.[0] ?? null) : null },
     }
+    await verificarAvisos()
   }
   // Uma coleta por vez, guardada para o Desinstalar esperar o fim dela antes de apagar a pasta de dados.
   let coleta: Promise<void> | undefined
@@ -160,6 +185,24 @@ export default function activate(orca: OrcaWorkerApi): void {
       throw e
     }),
   )
+  // --- worktree do teste no Orca: o painel só vê o que o worker lista ---
+  // Workspace local (SSH com o mesmo caminho é outra máquina); `resolve` ignora a barra final.
+  const workspacesLocais = async () => {
+    const { workspaces } = await orca.host.call('workspace.list')
+    return new Map(workspaces.filter(w => w.hostId == null || w.hostId === 'local').map(w => [resolve(w.path), w.id]))
+  }
+  orca.panels.handle('worktrees.conhecidos', async ({ caminhos }) => {
+    if (!Array.isArray(caminhos) || caminhos.length === 0) return { caminhos: [] }
+    const locais = await workspacesLocais()
+    return { caminhos: caminhos.filter(c => typeof c === 'string' && c !== '' && locais.has(resolve(c))) }
+  })
+  orca.panels.handle('worktree.abrir', async ({ caminho }) => {
+    if (typeof caminho !== 'string' || caminho === '') throw falha('invalid_params', 'caminho')
+    const id = (await workspacesLocais()).get(resolve(caminho))
+    if (!id) return { aberto: false }
+    await orca.host.call('workspace.open', { workspaceId: id })
+    return { aberto: true }
+  })
   orca.panels.handle('auto.assistir', (_entrada, { signal }) => vigia!.vigiar(signal))
 
   const agenteHook = (agente: unknown): AgenteHook => {
@@ -192,6 +235,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     // Sem ciclo e sem observar antes de apagar: no Windows uma pasta observada não sai, e a coleta recriaria a config.
     desinstalado = true
     vigia?.parar()
+    clearInterval(relogioAvisos)
     clearTimeout(adiado)
     for (const o of observadores.splice(0)) o.close()
     await coleta?.catch(() => undefined) // uma coleta em curso gravaria de novo em p.raiz
@@ -210,6 +254,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   }
   void lerIntervalo()
+  relogioAvisos = setInterval(() => void verificarAvisos(), AVISOS_MS)
   inscricoes.push(orca.storage.onDidChange(({ key }) => key === CHAVE_INTERVALO && void lerIntervalo()))
 
   // --- observação do disco ---
@@ -245,6 +290,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
 export function deactivate(): void {
   clearTimeout(adiado)
+  clearInterval(relogioAvisos)
   vigia?.parar()
   for (const i of inscricoes.splice(0)) i.dispose()
   vigia = undefined

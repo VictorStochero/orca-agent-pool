@@ -22,6 +22,8 @@ export const avisos = atom<Record<string, Aviso>>({})
 export const gravando = atom<string | null>(null)
 export const hooks = atom<EstadoHookAgente[]>([])
 export const erroHooks = atom(false)
+/** Worktrees dos testes da fila que o Orca conhece (o botão "Abrir worktree" só aparece para eles). */
+export const worktreesNoOrca = atom<string[]>([])
 
 /** Coleta em andamento e o pedido de repeti-la ao fim (set() é em lote: nenhum átomo serve de guarda). */
 let emCurso: Promise<void> | null = null
@@ -107,8 +109,29 @@ async function coletar(forcar: boolean): Promise<void> {
     const ficaNaLista = aplicarLeitura(await lerRequisitos(forcar))
     await lerHooks()
     if (ficaNaLista) return set(erro, null) // faltou requisito: só a seção Requisitos, sem coletar o resto
-    set(estado, await plugin.request('estado.ler'))
+    const e = await plugin.request('estado.ler')
+    set(estado, e)
     set(erro, null)
+    await conhecerWorktrees(e)
+  } catch (e) {
+    falhou(e)
+  }
+}
+
+/** Pergunta ao worker quais worktrees da fila o Orca conhece; qualquer falha (sem permissão, Orca fora do ar) esconde o botão. */
+async function conhecerWorktrees(e: Estado): Promise<void> {
+  const caminhos = [...new Set(e.fila.testes.flatMap(x => (x.worktree ? [x.worktree] : [])))]
+  try {
+    set(worktreesNoOrca, caminhos.length ? (await plugin.request('worktrees.conhecidos', { caminhos })).caminhos : [])
+  } catch {
+    set(worktreesNoOrca, [])
+  }
+}
+
+/** Mostra o worktree no Orca; se o Orca não o conhece mais, o botão some. */
+export async function abrirWorktree(caminho: string): Promise<void> {
+  try {
+    if (!(await plugin.request('worktree.abrir', { caminho })).aberto) update(worktreesNoOrca, l => l.filter(c => c !== caminho))
   } catch (e) {
     falhou(e)
   }

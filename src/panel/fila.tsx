@@ -2,7 +2,7 @@
 import { atom, Checkbox, Input, RadioGroup, Row, read, Stack, set, Text } from 'orca'
 import type { Estado, ItemFila, TesteFila } from '../protocol'
 import { type Campo, ComDica, type Detalhe, Dica, type Linha, Mensagem, marcado, Salvar, Secao, se, TabelaExpansivel } from './comum'
-import { edicoes, mudar } from './estado'
+import { abrirWorktree, edicoes, mudar, worktreesNoOrca } from './estado'
 import { t } from './textos'
 
 /** Linhas abertas da tabela (várias ao mesmo tempo; clicar de novo recolhe). */
@@ -62,6 +62,7 @@ export function SecaoFila({ e }: { e: Estado }) {
   const testes = fila.testes
   const execucao = testes.filter(x => x.estado === 'execucao').length
   const aguardando = testes.filter(x => x.estado === 'aguardando').length
+  const conhecidos = read(worktreesNoOrca)
   const linhas: Linha[] = testes.map((x, i) => ({
     key: x.pid === null ? `i${i}` : `p${x.pid}`,
     cells: {
@@ -78,6 +79,9 @@ export function SecaoFila({ e }: { e: Estado }) {
       [t.fila.pid, x.pid ?? '-'],
       [t.fila.worktree, x.worktree ?? '-', true],
     ],
+    ...(x.worktree && conhecidos.includes(x.worktree)
+      ? { acao: { rotulo: t.fila.abrirWorktree, onPress: () => void abrirWorktree(x.worktree!) } }
+      : {}),
   }))
   return (
     <Secao titulo={t.fila.titulo} descricao={t.fila.resumo(execucao, aguardando, fila.teto, t.fila.modos[fila.modo] ?? fila.modo)}>
