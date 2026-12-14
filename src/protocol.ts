@@ -185,6 +185,10 @@ declare module 'orca' {
      * Recusa do validador ou config ilegível: erro `config_recusada`.
      */
     'config.gravar': { input: { valores: Record<string, string> }; output: Estado }
+    /** Dos `caminhos` de worktree, os que o Orca lista como workspace local; erro do Orca (sem permissão, fora do ar) sobe ao painel, que esconde o botão. */
+    'worktrees.conhecidos': { input: { caminhos: string[] }; output: { caminhos: string[] } }
+    /** Mostra o worktree no Orca (`workspace.open`); `aberto: false` quando o Orca não conhece o caminho. Caminho vazio: erro `invalid_params`. */
+    'worktree.abrir': { input: { caminho: string }; output: { aberto: boolean } }
     /** Ciclo de atualização enquanto o painel está aberto; resolve ao fechar ou a cada renovação. */
     'auto.assistir': { output: true }
     /** Hooks: um item por agente com hook (claude, codex). */

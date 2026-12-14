@@ -163,7 +163,8 @@ export function Arquivos({ titulo, lista }: { titulo: string; lista: readonly st
 export type Detalhe = [string, string | number | RelativeTimeCell, boolean?]
 /** Linha de detalhe condicional: some quando o valor é vazio ou falso. */
 export const se = (rotulo: string, valor: string | false | null | undefined): Detalhe[] => (valor ? [[rotulo, valor]] : [])
-export type Linha = { key: string; cells: Record<string, TableCell>; detalhes: Detalhe[] }
+/** `acao`: botão no fim do detalhe da linha aberta. */
+export type Linha = { key: string; cells: Record<string, TableCell>; detalhes: Detalhe[]; acao?: { rotulo: string; onPress: () => void } }
 type Coluna = {
   key: string
   label: string
@@ -287,34 +288,45 @@ export function TabelaExpansivel(props: {
                 ...(aberta
                   ? [
                       <Box key={`${l.key}#detalhes`} background="muted" radius="md" padding="sm" gap="sm" margin="xs">
-                        {l.detalhes.flatMap(([rotulo, valor, integro], i) => {
-                          // Com `\n` as linhas já são as do valor (progresso): recolher só somaria o "ver mais".
-                          const recolhivel = typeof valor === 'string' && valor.length > LIMITE_RECOLHIDO && !valor.includes('\n')
-                          // Rótulo repetido (duas "Situação" no pool) ganha o número da ocorrência: cada um abre sozinho.
-                          const chave = `${l.key}#${rotulo}#${l.detalhes.slice(0, i).filter(d => d[0] === rotulo).length}`
-                          const inteiro = read(inteiros).includes(chave)
-                          return [
-                            ...(i > 0 ? [<Separator key={`${l.key}#${i}:divisoria`} />] : []),
-                            <Box key={`${l.key}#${i}`} direction="row" gap="sm" align="start">
-                              <Box key={`${l.key}#${i}:rotulo`} width={LARGURA_ROTULO} shrink={false}>
-                                <Text size="sm" muted>
-                                  {rotulo}
-                                </Text>
-                              </Box>
-                              <Box key={`${l.key}#${i}:valor`} grow gap="xs">
-                                {/* Recolhido: uma linha cortada na largura real, e o "ver mais" na segunda. */}
-                                <Valor v={valor} size="sm" quebrar={!integro} truncar={recolhivel && !inteiro} />
-                                {recolhivel ? (
-                                  <Text size="sm">
-                                    <Link onPress={() => set(inteiros, alternado(read(inteiros), chave))}>
-                                      {inteiro ? t.verMenos : t.verMais}
-                                    </Link>
+                        {[
+                          ...l.detalhes.flatMap(([rotulo, valor, integro], i) => {
+                            // Com `\n` as linhas já são as do valor (progresso): recolher só somaria o "ver mais".
+                            const recolhivel = typeof valor === 'string' && valor.length > LIMITE_RECOLHIDO && !valor.includes('\n')
+                            // Rótulo repetido (duas "Situação" no pool) ganha o número da ocorrência: cada um abre sozinho.
+                            const chave = `${l.key}#${rotulo}#${l.detalhes.slice(0, i).filter(d => d[0] === rotulo).length}`
+                            const inteiro = read(inteiros).includes(chave)
+                            return [
+                              ...(i > 0 ? [<Separator key={`${l.key}#${i}:divisoria`} />] : []),
+                              <Box key={`${l.key}#${i}`} direction="row" gap="sm" align="start">
+                                <Box key={`${l.key}#${i}:rotulo`} width={LARGURA_ROTULO} shrink={false}>
+                                  <Text size="sm" muted>
+                                    {rotulo}
                                   </Text>
-                                ) : null}
-                              </Box>
-                            </Box>,
-                          ]
-                        })}
+                                </Box>
+                                <Box key={`${l.key}#${i}:valor`} grow gap="xs">
+                                  {/* Recolhido: uma linha cortada na largura real, e o "ver mais" na segunda. */}
+                                  <Valor v={valor} size="sm" quebrar={!integro} truncar={recolhivel && !inteiro} />
+                                  {recolhivel ? (
+                                    <Text size="sm">
+                                      <Link onPress={() => set(inteiros, alternado(read(inteiros), chave))}>
+                                        {inteiro ? t.verMenos : t.verMais}
+                                      </Link>
+                                    </Text>
+                                  ) : null}
+                                </Box>
+                              </Box>,
+                            ]
+                          }),
+                          ...(l.acao
+                            ? [
+                                <Box key={`${l.key}#acao`} direction="row">
+                                  <Button size="sm" onPress={l.acao.onPress}>
+                                    {l.acao.rotulo}
+                                  </Button>
+                                </Box>,
+                              ]
+                            : []),
+                        ]}
                       </Box>,
                     ]
                   : []),

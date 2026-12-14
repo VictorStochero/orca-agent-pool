@@ -988,3 +988,46 @@ test('notificações: sem idioma guardado usa o do processo, e interruptor desli
   assert.deepEqual(host.callsOf('notifications.show'), [])
   await w.deactivate()
 })
+
+// --- "Abrir worktree" ---
+const linhaOrca = (id: string, path: string, hostId: string | null = 'local') => ({
+  id,
+  name: id,
+  kind: 'worktree' as const,
+  path,
+  branch: 'main',
+  hostId,
+})
+const comWorkspaces = (workspaces: ReturnType<typeof linhaOrca>[]) => {
+  const host = mockHost()
+  host.respond('workspace.list', { workspaces, truncated: false })
+  host.respond('workspace.open', { opened: true })
+  return host
+}
+
+test('worktrees.conhecidos devolve só os caminhos que o Orca lista, na máquina local, sem chamar o Orca com lista vazia', async () => {
+  novaCasa()
+  const host = comWorkspaces([linhaOrca('w1', '/work/a'), linhaOrca('w2', '/work/ssh', 'ssh:servidor'), linhaOrca('w3', '/work/b/')])
+  const w = await mountWorker(main, { host })
+  assert.deepEqual(await w.request('worktrees.conhecidos', { caminhos: ['/work/a', '/work/b', '/work/ssh', '/work/nao-existe'] }), {
+    caminhos: ['/work/a', '/work/b'],
+  })
+  const antes = host.callsOf('workspace.list').length
+  assert.deepEqual(await w.request('worktrees.conhecidos', { caminhos: [] }), { caminhos: [] })
+  assert.equal(host.callsOf('workspace.list').length, antes)
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('worktree.abrir acha o workspace pelo caminho e o mostra no Orca; caminho desconhecido não abre nada e responde aberto:false', async () => {
+  novaCasa()
+  const host = comWorkspaces([linhaOrca('w1', '/work/a')])
+  const w = await mountWorker(main, { host })
+  assert.deepEqual(await w.request('worktree.abrir', { caminho: '/work/a' }), { aberto: true })
+  assert.deepEqual(host.callsOf('workspace.open'), [{ workspaceId: 'w1' }])
+  assert.deepEqual(await w.request('worktree.abrir', { caminho: '/work/outro' }), { aberto: false })
+  assert.equal(host.callsOf('workspace.open').length, 1)
+  await assert.rejects(w.request('worktree.abrir', { caminho: '' }), /invalid|caminho/i)
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})

@@ -786,6 +786,54 @@ test('fila: clicar abre os detalhes na própria tabela (onde roda, comando, pid,
   assert.deepEqual(linhasDe(FILA), ['p4242', 'p4120', 'p99'])
 })
 
+test('fila: "Abrir worktree" só aparece no teste cujo worktree o Orca conhece e abre pelo worker; sem worktree ou desconhecido, some', async () => {
+  const abertos: string[] = []
+  const comSemWorktree: Estado = {
+    ...estadoExemplo,
+    fila: { ...estadoExemplo.fila, testes: estadoExemplo.fila.testes.map(t => (t.pid === 99 ? { ...t, worktree: null } : t)) },
+  }
+  const host = mockHost({
+    capabilities: ['storage:own'],
+    requests: {
+      'estado.ler': () => comSemWorktree,
+      // O Orca só conhece o worktree do p4242; o do p4120 (wt-tres) não.
+      'worktrees.conhecidos': ({ caminhos }) => ({ caminhos: caminhos.filter(c => c === '/work/wt-um') }),
+      'worktree.abrir': ({ caminho }) => {
+        abertos.push(caminho)
+        return { aberto: true }
+      },
+    },
+  })
+  view = await mount(panel, { host })
+  const botao = (k: string) => view!.find({ testId: `${k}#acao` })
+  await abrir(view, 'p4242')
+  await abrir(view, 'p4120')
+  await abrir(view, 'p99')
+  assert.deepEqual(linhasDe(FILA), ['p4242', 'p4242#detalhes', 'p4120', 'p4120#detalhes', 'p99', 'p99#detalhes'])
+  assert.ok(botao('p4242'))
+  assert.equal(botao('p4120'), null)
+  assert.equal(botao('p99'), null)
+  // O único botão na tela é o do p4242.
+  await view.press({ type: 'Button', text: 'Abrir worktree' })
+  assert.deepEqual(abertos, ['/work/wt-um'])
+})
+
+test('fila: se o worker não abre (o Orca deixou de conhecer o caminho), o botão some', async () => {
+  const host = mockHost({
+    capabilities: ['storage:own'],
+    requests: {
+      'estado.ler': () => estadoExemplo,
+      'worktrees.conhecidos': ({ caminhos }) => ({ caminhos }),
+      'worktree.abrir': () => ({ aberto: false }),
+    },
+  })
+  view = await mount(panel, { host })
+  await abrir(view, 'p4242')
+  const botao = () => view!.find({ type: 'Button', text: 'Abrir worktree' })
+  await view.press(botao()!)
+  assert.equal(botao(), null)
+})
+
 test('fila: a coluna Fila segue o modo (Global · Banco · Container · Geral · Projeto) e sem testes diz "Nenhum teste na fila"', async () => {
   const com = (modo: Estado['fila']['modo'], recursos: string[]): Estado => ({
     ...estadoExemplo,

@@ -1,7 +1,7 @@
 // Worker do plugin: casca fina sobre o núcleo. Serve o painel e mede a cota no ciclo; lançador, skill e hooks só se instalam pelo clique em Requisitos.
 import { existsSync, type FSWatcher, mkdirSync, rmSync, watch } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { atualizarConfig, carregar, ErroConfig, PADRAO } from '../core/config.ts'
@@ -184,6 +184,24 @@ export default function activate(orca: OrcaWorkerApi): void {
       throw e
     }),
   )
+  // --- worktree do teste no Orca: o painel só vê o que o worker lista ---
+  // Workspace local (SSH com o mesmo caminho é outra máquina); `resolve` ignora a barra final.
+  const workspacesLocais = async () => {
+    const { workspaces } = await orca.host.call('workspace.list')
+    return new Map(workspaces.filter(w => w.hostId == null || w.hostId === 'local').map(w => [resolve(w.path), w.id]))
+  }
+  orca.panels.handle('worktrees.conhecidos', async ({ caminhos }) => {
+    if (!Array.isArray(caminhos) || caminhos.length === 0) return { caminhos: [] }
+    const locais = await workspacesLocais()
+    return { caminhos: caminhos.filter(c => typeof c === 'string' && c !== '' && locais.has(resolve(c))) }
+  })
+  orca.panels.handle('worktree.abrir', async ({ caminho }) => {
+    if (typeof caminho !== 'string' || caminho === '') throw falha('invalid_params', 'caminho')
+    const id = (await workspacesLocais()).get(resolve(caminho))
+    if (!id) return { aberto: false }
+    await orca.host.call('workspace.open', { workspaceId: id })
+    return { aberto: true }
+  })
   orca.panels.handle('auto.assistir', (_entrada, { signal }) => vigia!.vigiar(signal))
 
   const agenteHook = (agente: unknown): AgenteHook => {

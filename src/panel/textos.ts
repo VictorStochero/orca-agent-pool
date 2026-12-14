@@ -184,6 +184,7 @@ const pt = {
     comando: 'Comando',
     pid: 'PID',
     worktree: 'Worktree',
+    abrirWorktree: 'Abrir worktree',
     situacao: 'Situação',
     configurarDescricao: 'o modo vale para testes iniciados depois; vagas e teto, também para quem já espera',
     campos: {
@@ -505,6 +506,7 @@ const en: typeof pt = {
     comando: 'Command',
     pid: 'PID',
     worktree: 'Worktree',
+    abrirWorktree: 'Open worktree',
     situacao: 'Status',
     configurarDescricao: 'the mode applies to tests started afterwards; slots and cap also to tests already waiting',
     campos: {
