@@ -963,11 +963,11 @@ test('hook do Codex da 1.0.10 (timeout 10) é desatualizado; Instalar troca o gr
 })
 
 // --- notificações do sistema ---
-/** Teste em execução há 1 h e sem saída há 30 min: o alerta `teste_sem_saida` (limite padrão de 5 min) já vale na ativação. */
-const publicarTesteSemSaida = () => {
+/** Teste em execução há 1 h e sem saída há 30 min: dispara o alerta `teste_sem_saida` (limite padrão de 5 min). */
+const publicarTesteSemSaida = (vaga = '1', pid = process.pid) => {
   const agora = Date.now()
-  publicar(join(paths(casa).fila, 'global', '1'), {
-    pid: process.pid,
+  publicar(join(paths(casa).fila, 'global', vaga), {
+    pid,
     inicio: agora - 3_600_000,
     projeto: 'marco1',
     fila: 'global',
@@ -975,12 +975,16 @@ const publicarTesteSemSaida = () => {
   })
 }
 
-test('notificações: teste sem saída avisa o desktop uma vez, no idioma do painel, e não repete a cada coleta', async () => {
+test('notificações: o que já estava de pé na ativação não notifica; condição nova depois avisa uma vez, no idioma do painel, e não repete', async () => {
   novaCasa()
-  publicarTesteSemSaida()
+  // Já de pé na ativação (pid morto ou existente → sem saída em 1): só anotada, sem notificação.
+  publicarTesteSemSaida('antigo', 2_147_483_000)
   const host = mockHost({ storage: { 'painel.idioma': 'pt-BR' } })
   const w = await mountWorker(main, { host })
-  await ate(() => host.callsOf('notifications.show').length > 0)
+  assert.deepEqual(host.callsOf('notifications.show'), [])
+
+  // Nova ocorrência após a ativação: notifica uma vez e não repete nas coletas seguintes.
+  publicarTesteSemSaida('novo', process.pid)
   await w.request('cotas.medir')
   await w.request('cotas.medir')
   assert.deepEqual(host.callsOf('notifications.show'), [
@@ -990,11 +994,11 @@ test('notificações: teste sem saída avisa o desktop uma vez, no idioma do pai
   await w.deactivate()
 })
 
-test('notificações: sem idioma guardado usa o do processo, e interruptor desligado no storage não notifica', async () => {
+test('notificações: interruptor desligado no storage não notifica nem em condição nova', async () => {
   novaCasa()
-  publicarTesteSemSaida()
   const host = mockHost({ storage: { 'notificacoes.sistema': false } })
   const w = await mountWorker(main, { host })
+  publicarTesteSemSaida()
   await w.request('cotas.medir')
   assert.deepEqual(host.callsOf('notifications.show'), [])
   await w.deactivate()
@@ -1112,8 +1116,10 @@ test('ciclo coleta tarefa do Orca para vagas vivas com cache por dispatch e esta
     writeFileSync(join(dir, 'desde'), String(agora - 60_000))
   }
   const logCli = join(casa, 'cli.log')
+  const estadoAtividade = join(casa, 'atividade.txt')
+  writeFileSync(estadoAtividade, 'working')
   process.env.ORCA_CMD = criarOrcaFake(`
-    import { appendFileSync } from 'node:fs'
+    import { appendFileSync, readFileSync } from 'node:fs'
     const args = process.argv.slice(2)
     appendFileSync(${JSON.stringify(logCli)}, JSON.stringify(args) + '\\n')
     if (args[0] === '--version') { console.log('1.4.310'); process.exit(0) }
@@ -1122,10 +1128,11 @@ test('ciclo coleta tarefa do Orca para vagas vivas com cache por dispatch e esta
       process.exit(0)
     }
     if (args[0] === 'orchestration' && args[1] === 'worker-show') {
+      const activity = readFileSync(${JSON.stringify(estadoAtividade)}, 'utf8').trim()
       console.log(JSON.stringify({ ok: true, result: {
         dispatchId: 'ctx_vivo', taskId: 'task_9', runId: 'run_9',
         workspace: 'repo::/work/marco1-08', terminal: 'term_9', terminalState: 'active',
-        activity: 'working', liveness: 'live'
+        activity, liveness: 'live'
       } }))
       process.exit(0)
     }
@@ -1153,10 +1160,12 @@ test('ciclo coleta tarefa do Orca para vagas vivas com cache por dispatch e esta
   await w.request('estado.ler')
   assert.equal(chamadas().length, antesLeitura, 'estado.ler não chama o CLI')
 
-  // Nova coleta (cotas.medir) não consulta worker-show/task-list de novo para ctx_vivo (cache por dispatch).
-  const showsAntes = chamadas().filter(c => c[1] === 'worker-show').length
-  await w.request('cotas.medir')
-  assert.equal(chamadas().filter(c => c[1] === 'worker-show').length, showsAntes)
+  // Nova coleta (cotas.medir) não repete task-list (cache de título/worktree), mas relê worker-show e atualiza atividade.
+  const taskListsAntes = chamadas().filter(c => c[1] === 'task-list').length
+  writeFileSync(estadoAtividade, 'idle')
+  const eAtualizado = await w.request('cotas.medir')
+  assert.equal(chamadas().filter(c => c[1] === 'task-list').length, taskListsAntes)
+  assert.equal(eAtualizado.pool.contas[0].ocupantes.find(o => o.dispatch === 'ctx_vivo')?.tarefa?.atividade, 'idle')
 
   // Se terminal.abrir falhar, limpa o handle do cache para não reaparecer na próxima leitura.
   assert.deepEqual(await w.request('terminal.abrir', { terminal: 'term_9' }), { aberto: false })

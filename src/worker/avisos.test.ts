@@ -85,8 +85,28 @@ function criar(ligado = true) {
   return { vistos, verificar, interruptor: estadoDoInterruptor }
 }
 
+test('primeira verificação após ativar anota o que já estava de pé sem notificar; só transições seguintes disparam', async () => {
+  const { vistos, verificar } = criar()
+  await verificar(estado([parado]))
+  assert.equal(vistos.length, 0)
+  await verificar(estado([parado]))
+  assert.equal(vistos.length, 0)
+  await verificar(estado([parado, semLogin]))
+  assert.deepEqual(
+    vistos.map(a => a.chave),
+    ['sem_login:team'],
+  )
+  await verificar(estado([semLogin]))
+  await verificar(estado([parado, semLogin]))
+  assert.deepEqual(
+    vistos.map(a => a.chave),
+    ['sem_login:team', 'teste_parado:99'],
+  )
+})
+
 test('avisa uma vez por ocorrência: ciclos seguintes com a mesma condição não repetem', async () => {
   const { vistos, verificar } = criar()
+  await verificar(estado())
   const e = estado([parado])
   await verificar(e)
   await verificar(e)
@@ -100,6 +120,7 @@ test('avisa uma vez por ocorrência: ciclos seguintes com a mesma condição nã
 
 test('condição que some e reaparece avisa de novo', async () => {
   const { vistos, verificar } = criar()
+  await verificar(estado())
   await verificar(estado([parado]))
   await verificar(estado([]))
   await verificar(estado([parado]))
@@ -108,12 +129,14 @@ test('condição que some e reaparece avisa de novo', async () => {
 
 test('mais de um teste parado: cada pid tem o seu aviso', async () => {
   const { vistos, verificar } = criar()
+  await verificar(estado())
   await verificar(estado([parado, { ...parado, params: { pid: 100, onde: 'wt-tres' } }]))
   assert.equal(vistos.length, 2)
 })
 
 test('interruptor desligado não notifica; ligar depois não avisa o que já estava de pé, só o que for novo', async () => {
   const { vistos, verificar, interruptor } = criar(false)
+  await verificar(estado())
   await verificar(estado([parado]))
   assert.equal(vistos.length, 0)
   interruptor.ligado = true
@@ -139,6 +162,7 @@ test('falha ao mostrar uma notificação não derruba a verificação nem repete
     ligado: () => true,
     idioma: () => 'en',
   })
+  await verificar(estado())
   await verificar(estado([parado, semLogin]))
   assert.deepEqual(logs, ['notificação teste_parado:99: sem permissão', 'notificação sem_login:team: sem permissão'])
   falhar = false

@@ -14,7 +14,7 @@ import {
   TabelaExpansivel,
   type ValorDetalhe,
 } from './comum'
-import { abrirTerminal, edicoes, medindo, medirCotas, mudar, terminaisFechados } from './estado'
+import { abrirTerminal, edicoes, medindo, medirCotas, mudar } from './estado'
 import { t } from './textos'
 
 /** Linhas abertas da tabela (várias ao mesmo tempo; clicar de novo recolhe). */
@@ -32,7 +32,7 @@ const celulaCota = (c: Conta, valor: number | null | undefined, alerta: boolean 
   comProblema(c) ? `⚠ ${t.pool.semLeitura}` : naoConfigurada(c) ? '–' : t.pool.percentual(valor ?? null, alerta ?? false)
 
 /** Linha "Vagas em uso": tarefa do Orca com título (texto puro), worktree · atividade · tempo relativo e botão Abrir terminal; sem tarefa, o id como hoje. */
-function vagasEmUso(c: Conta, fechados: readonly string[]): ValorDetalhe {
+function vagasEmUso(c: Conta): ValorDetalhe {
   if (!c.ocupantes.some(o => o.tarefa))
     return [...c.ocupantes.map(o => o.dispatch ?? '?'), ...(c.agentes ?? [])].join(', ') || t.pool.nenhuma
   return {
@@ -53,7 +53,7 @@ function vagasEmUso(c: Conta, fechados: readonly string[]): ValorDetalhe {
           if (tarefa.atividade) partes.push(t.pool.atividades[tarefa.atividade] ?? tarefa.atividade)
           const desdeMs = o.desde ? Date.parse(o.desde) : Number.NaN
           const temDesde = Number.isFinite(desdeMs)
-          const terminal = tarefa.terminal && !fechados.includes(tarefa.terminal) ? tarefa.terminal : null
+          const terminal = tarefa.terminal
           return (
             <Stack key={chave} gap="xs">
               <Stack gap="none">
@@ -92,7 +92,6 @@ export function SecaoPool({ e }: { e: Estado }) {
   const { pool } = e
   const gerado = Date.parse(e.gerado_em)
   const agora = Number.isFinite(gerado) ? gerado : Date.now()
-  const fechados = read(terminaisFechados)
   const linhas: Linha[] = pool.contas.map(c => {
     const medida = c.cota && (c.cota.estado === 'ok' || c.cota.estado === 'antiga') ? c.cota : null
     const resets: ParteRelativa[] = []
@@ -158,7 +157,7 @@ export function SecaoPool({ e }: { e: Estado }) {
         ),
         [t.pool.medidaHa, c.cota?.medida_ha_min != null ? t.pool.minutos(c.cota.medida_ha_min) : '-'],
         ...se(t.pool.aviso, c.cota?.estado === 'antiga' && c.cota.medida_ha_min != null && t.pool.medidaAntiga(c.cota.medida_ha_min)),
-        [t.pool.vagasEmUso, vagasEmUso(c, fechados)],
+        [t.pool.vagasEmUso, vagasEmUso(c)],
         ...se(t.pool.colSessoes, c.sessoes && (c.sessoes.join(', ') || t.pool.nenhuma)),
       ],
     }

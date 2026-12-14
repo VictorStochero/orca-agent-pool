@@ -89,18 +89,24 @@ type Opcoes = {
 }
 
 /**
- * Devolve a verificação a rodar a cada leitura do Estado. As chaves de pé ficam na memória: um aviso sai quando a chave
- * aparece, e de novo só depois de sumir. Com o interruptor desligado as chaves seguem sendo anotadas, então ligar não despeja o que já estava de pé.
+ * Devolve a verificação a rodar a cada leitura do Estado. A primeira verificação após ativar anota as chaves já de pé
+ * sem notificar (evita renotificar em reinício); a partir da segunda, um aviso sai quando a chave aparece, e de novo só
+ * depois de sumir. Com o interruptor desligado as chaves seguem sendo anotadas, então ligar não despeja o que já estava de pé.
  */
 export function criarAvisos(o: Opcoes): (e: Estado) => Promise<void> {
-  let dePe = new Set<string>()
+  let dePe: Set<string> | null = null
   // Em fila: a coleta e o relógio podem chamar juntos, e duas verificações em paralelo avisariam a mesma chave duas vezes.
   let fila: Promise<void> = Promise.resolve()
   const verificar = async (e: Estado) => {
     const idioma = await o.idioma()
     const atuais = avisosDoEstado(e, idioma)
-    const novos = atuais.filter(a => !dePe.has(a.chave))
-    dePe = new Set(atuais.map(a => a.chave))
+    const chaves = new Set(atuais.map(a => a.chave))
+    if (dePe === null) {
+      dePe = chaves
+      return
+    }
+    const novos = atuais.filter(a => !dePe!.has(a.chave))
+    dePe = chaves
     if (novos.length === 0 || !(await o.ligado())) return
     for (const a of novos) {
       try {

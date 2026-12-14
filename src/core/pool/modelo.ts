@@ -24,8 +24,15 @@ export function limiteSeguido(c: Conta, m: Medida | undefined) {
   return (nome && m?.limites?.find(l => l.nome.toLowerCase() === nome)) || null
 }
 
-/** Medida com curta/longa do limite seguido; janela que ele não tem (ex.: Fable e Argon sem 5h) fica a geral. */
+/** Medida com curta/longa (e seus resets) do limite seguido; janela que ele não tem (ex.: Fable e Argon sem 5h) fica a geral. */
 export function medidaEfetiva(c: Conta, m: Medida): Medida {
   const l = limiteSeguido(c, m)
-  return l ? { ...m, curta: l.curta ?? m.curta, longa: l.longa ?? m.longa } : m
+  if (!l) return m
+  return {
+    ...m,
+    curta: l.curta ?? m.curta,
+    longa: l.longa ?? m.longa,
+    resetCurtaTs: l.curta != null ? (l.resetCurtaTs ?? m.resetCurtaTs) : m.resetCurtaTs,
+    resetLongaTs: l.longa != null ? (l.resetLongaTs ?? m.resetLongaTs) : m.resetLongaTs,
+  }
 }

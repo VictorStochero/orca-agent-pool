@@ -179,6 +179,19 @@ describe('limite seguido pelo modelo', () => {
       ],
     )
   })
+  it('teto de reset próximo usa resetLongaTs do limite seguido, não da janela geral', async () => {
+    const c = cfg([conta('a', { modelo: 'claude-fable-5-1' })])
+    // Fable em 90% com reset em 10 h (geral em 72 h) → elegível pelo teto de 95% com reset < 24 h.
+    const perto = [
+      m('a', 10, 20, { resetLongaTs: agora + 72 * H, limites: [{ nome: 'Fable', curta: null, longa: 90, resetLongaTs: agora + 10 * H }] }),
+    ]
+    assert.equal((await rankearEscritores(c, perto, novoP(), agora))[0]?.conta, 'a')
+    // Fable em 90% com reset em 72 h (geral em 10 h) → fora do teto, não usa o reset da geral.
+    const longe = [
+      m('a', 10, 20, { resetLongaTs: agora + 10 * H, limites: [{ nome: 'Fable', curta: null, longa: 90, resetLongaTs: agora + 72 * H }] }),
+    ]
+    assert.deepEqual(await rankearEscritores(c, longe, novoP(), agora), [])
+  })
 })
 
 describe('nao_configurada', () => {

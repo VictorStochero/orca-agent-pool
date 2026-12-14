@@ -80,17 +80,86 @@ test('resolve dispatch com tarefa (task-list em { tasks } e em array), ignora pr
   })
   assert.equal(chamadas.length, 4) // 2 worker-show + 2 task-list (res-abc nunca chama o CLI)
 
-  // Segundo ciclo com os mesmos dispatches: 100% cache, nenhuma chamada ao CLI.
+  // Segundo ciclo com os mesmos dispatches: task-list fica no cache (0 chamadas novas), worker-show é relido.
   const segundo = await leitor.coletar(['ctx_1', 'ctx_2'])
-  assert.equal(chamadas.length, 4)
+  assert.equal(chamadas.filter(c => c[1] === 'task-list').length, 2)
+  assert.equal(chamadas.filter(c => c[1] === 'worker-show').length, 4)
   assert.deepEqual(segundo.get('ctx_1'), primeiro.get('ctx_1'))
 
-  // Dispatch que saiu das vagas é podado do cache; se reaparecer, consulta de novo.
+  // Dispatch que saiu das vagas é podado do cache; se reaparecer, consulta task-list de novo.
   const terceiro = await leitor.coletar(['ctx_1'])
   assert.equal(terceiro.has('ctx_2'), false)
-  assert.equal(chamadas.length, 4)
+  assert.equal(chamadas.filter(c => c[1] === 'task-list').length, 2)
   await leitor.coletar(['ctx_1', 'ctx_2'])
-  assert.equal(chamadas.length, 6)
+  assert.equal(chamadas.filter(c => c[1] === 'task-list').length, 3)
+})
+
+test('duas coletas com activity diferente atualizam o detalhe sem repetir task-list; worker morto remove terminal', async () => {
+  let fase: 'working' | 'idle' | 'morto' = 'working'
+  const { cli, chamadas } = cliFake(args => {
+    if (args[1] === 'worker-show') {
+      if (fase === 'working')
+        return ok({
+          dispatchId: 'ctx_1',
+          taskId: 't1',
+          runId: 'r1',
+          workspace: 'r::/w/wt-um',
+          terminal: 'term_1',
+          terminalState: 'active',
+          activity: 'working',
+          liveness: 'live',
+        })
+      if (fase === 'idle')
+        return ok({
+          dispatchId: 'ctx_1',
+          taskId: 't1',
+          runId: 'r1',
+          workspace: 'r::/w/wt-um',
+          terminal: 'term_1',
+          terminalState: 'active',
+          activity: 'idle',
+          liveness: 'live',
+        })
+      return ok({
+        dispatchId: 'ctx_1',
+        taskId: 't1',
+        runId: 'r1',
+        workspace: 'r::/w/wt-um',
+        terminal: 'term_1',
+        terminalState: 'closed',
+        activity: 'working',
+        liveness: 'dead',
+      })
+    }
+    if (args[1] === 'task-list') return ok({ tasks: [{ id: 't1', status: 'dispatched', title: 'Tarefa viva' }] })
+    return erro()
+  })
+
+  const leitor = criarLeitorTarefas(cli)
+  assert.deepEqual((await leitor.coletar(['ctx_1'])).get('ctx_1'), {
+    titulo: 'Tarefa viva',
+    worktree: 'wt-um',
+    atividade: 'working',
+    terminal: 'term_1',
+  })
+
+  fase = 'idle'
+  assert.deepEqual((await leitor.coletar(['ctx_1'])).get('ctx_1'), {
+    titulo: 'Tarefa viva',
+    worktree: 'wt-um',
+    atividade: 'idle',
+    terminal: 'term_1',
+  })
+
+  fase = 'morto'
+  assert.deepEqual((await leitor.coletar(['ctx_1'])).get('ctx_1'), {
+    titulo: 'Tarefa viva',
+    worktree: 'wt-um',
+    atividade: 'stopped',
+    terminal: null,
+  })
+  assert.equal(chamadas.filter(c => c[1] === 'task-list').length, 1)
+  assert.equal(chamadas.filter(c => c[1] === 'worker-show').length, 3)
 })
 
 test('dois workers da mesma run chamam task-list uma única vez na mesma coleta', async () => {
@@ -165,9 +234,11 @@ test('dispatch sem tarefa (ou dispatch_not_found) é cacheado como ausente; erro
   )
 })
 
-test('terminal fechado ou liveness morto omite terminal e marca atividade como stopped; limparTerminal remove o handle do cache', async () => {
+test('terminal fechado ou liveness morto omite terminal e marca atividade como stopped; limparTerminal remove o handle até a próxima leitura', async () => {
+  let falhaShow = false
   const { cli } = cliFake(args => {
     if (args[1] === 'worker-show') {
+      if (falhaShow) return erro()
       const id = args[args.indexOf('--dispatch') + 1]
       if (id === 'ctx_morto')
         return ok({
@@ -204,6 +275,7 @@ test('terminal fechado ou liveness morto omite terminal e marca atividade como s
   assert.equal(r.get('ctx_vivo')?.terminal, 'term_vivo')
 
   leitor.limparTerminal('term_vivo')
+  falhaShow = true
   const depois = await leitor.coletar(['ctx_morto', 'ctx_vivo'])
   assert.equal(depois.get('ctx_vivo')?.terminal, null)
 })

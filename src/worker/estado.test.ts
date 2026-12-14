@@ -244,6 +244,44 @@ test('cota e alertas seguem o limite do modelo da conta; modelo e limite seguido
   }
 })
 
+test('cota usa os resets do limite seguido quando a janela vem dele e preserva o reset geral quando a janela é geral', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'estado-'))
+  try {
+    const c = structuredClone(PADRAO)
+    const base = { config: null, comando: null, vagas: 1, peso: 1, papeis: [], ativo: true, origem: 'orca' as const }
+    c.pool.contas.push(
+      { ...base, nome: 'cl', agente: 'claude', modelo: 'claude-fable-5-1' },
+      { ...base, nome: 'agy', agente: 'antigravity', modelo: null },
+    )
+    const cl: Medida = {
+      conta: 'cl',
+      curta: 10,
+      longa: 20,
+      resetCurtaTs: 1000,
+      resetLongaTs: 2000,
+      estado: 'ok',
+      medidaTs: 1,
+      // Fable não tem janela curta: curta e resetCurtaTs ficam os da geral; longa e resetLongaTs vêm do Fable.
+      limites: [{ nome: 'Fable', curta: null, longa: 85, resetCurtaTs: 9999, resetLongaTs: 5000 }],
+    }
+    const agy: Medida = {
+      conta: 'agy',
+      curta: 5,
+      longa: 15,
+      resetCurtaTs: 1100,
+      resetLongaTs: 2200,
+      estado: 'ok',
+      medidaTs: 1,
+      limites: [{ nome: 'Gemini Models', curta: 30, longa: 40, resetCurtaTs: 3300, resetLongaTs: 4400 }],
+    }
+    const [contaCl, contaAgy] = (await montarEstado(paths(home), c, null, { ...AMBIENTE_VAZIO, medidas: [cl, agy] }, 1)).pool.contas
+    assert.deepEqual([contaCl.cota?.reset_curta_ts, contaCl.cota?.reset_longa_ts], [1000, 5000])
+    assert.deepEqual([contaAgy.cota?.reset_curta_ts, contaAgy.cota?.reset_longa_ts], [3300, 4400])
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 /** Estado com um teste em execução (trava do próprio processo) iniciado em `desdeTs` e, opcionalmente, com saída em `saidaTs`. */
 async function estadoComTeste(semSaidaMin: number | undefined, desdeTs: number, saidaTs: number | null, agora: number, filhoTs?: number) {
   const home = mkdtempSync(join(tmpdir(), 'estado-'))

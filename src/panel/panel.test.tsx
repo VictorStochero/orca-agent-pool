@@ -1882,9 +1882,10 @@ test('pool: limite com dois resets, mensal sem data e créditos sem vencimento; 
 test('pool: vaga com tarefa mostra título em negrito (texto puro), worktree · atividade · RelativeTime e botão Abrir terminal que some ao falhar', async () => {
   const abertos: string[] = []
   let retorno = { aberto: true }
+  let leituras = 0
   const desdeIso = '2026-11-02T12:48:00Z'
   const tituloTerceiro = 'Escritor — #462: <img src=x> **sem markdown**'
-  const e: Estado = {
+  let estadoAtual: Estado = {
     ...estadoExemplo,
     pool: {
       ...estadoExemplo.pool,
@@ -1906,9 +1907,24 @@ test('pool: vaga com tarefa mostra título em negrito (texto puro), worktree · 
   }
   const host = mockHost({
     requests: {
-      'estado.ler': () => e,
+      'estado.ler': () => {
+        leituras++
+        return estadoAtual
+      },
       'terminal.abrir': ({ terminal }) => {
         abertos.push(terminal)
+        if (!retorno.aberto) {
+          estadoAtual = {
+            ...estadoAtual,
+            pool: {
+              ...estadoAtual.pool,
+              contas: estadoAtual.pool.contas.map(c => ({
+                ...c,
+                ocupantes: c.ocupantes.map(o => (o.tarefa?.terminal === terminal ? { ...o, tarefa: { ...o.tarefa, terminal: null } } : o)),
+              })),
+            },
+          }
+        }
         return retorno
       },
     },
@@ -1935,9 +1951,11 @@ test('pool: vaga com tarefa mostra título em negrito (texto puro), worktree · 
   assert.deepEqual(abertos, ['term_1'])
   assert.equal(view.findAll({ type: 'Button', text: 'Abrir terminal' }).length, 1)
 
-  // Quando o worker confirma que o terminal não existe mais, o botão some.
+  // Quando o worker confirma que o terminal não existe mais, o painel relê o estado e o botão some.
+  const leiturasAntes = leituras
   retorno = { aberto: false }
   await view.press({ type: 'Button', text: 'Abrir terminal' })
+  assert.equal(leituras, leiturasAntes + 1)
   assert.equal(view.find({ type: 'Button', text: 'Abrir terminal' }), null)
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.warnings, [])

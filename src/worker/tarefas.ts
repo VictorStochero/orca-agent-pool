@@ -1,4 +1,4 @@
-// Leitura de tarefa do Orca por dispatch (worker-show + task-list) com cache por dispatch no ciclo do worker.
+// Leitura de tarefa do Orca por dispatch (worker-show + task-list): cache só de titulo/worktree; worker-show relê atividade/liveness/terminal a cada coleta.
 import type { OrcaCli } from '../core/tipos.ts'
 import type { TarefaOcupante } from '../protocol.ts'
 
@@ -26,6 +26,9 @@ type TaskListDoc = {
   result?: TaskItem[] | { tasks?: TaskItem[] }
 }
 
+/** Dados estáveis guardados em cache por dispatch; `ultimo` cobre falha transitória de `worker-show`. */
+type EntradaCache = { titulo: string; worktree: string | null; ultimo: TarefaOcupante } | null
+
 const textoNaoVazio = (v: unknown): string | null => (typeof v === 'string' && v.trim() !== '' ? v.trim() : null)
 
 /** Último segmento do caminho em `<repoId>::<caminho>` (ou `<caminho>` direto), em POSIX e Windows. */
@@ -45,6 +48,17 @@ function extrairTarefas(doc: TaskListDoc): TaskItem[] | null {
   return Array.isArray(doc.result.tasks) ? doc.result.tasks : null
 }
 
+function estadoDinamico(res: NonNullable<WorkerShowDoc['result']>): { atividade: string | null; terminal: string | null } {
+  const liveness = textoNaoVazio(res.liveness)?.toLowerCase() ?? null
+  const morto = liveness !== null && LIVENESS_MORTO.has(liveness)
+  const atividadeBruta = textoNaoVazio(res.activity)?.toLowerCase() ?? null
+  const atividade = morto ? 'stopped' : atividadeBruta
+  const estadoTerminal = textoNaoVazio(res.terminalState)?.toLowerCase() ?? null
+  const terminalBruto = textoNaoVazio(res.terminal)
+  const terminal = !morto && terminalBruto && !(estadoTerminal && TERMINAL_FECHADO.has(estadoTerminal)) ? terminalBruto : null
+  return { atividade, terminal }
+}
+
 async function lerJson<T>(orca: OrcaCli, args: string[]): Promise<{ code: number; doc: T } | null> {
   try {
     const r = await orca.run(args, { timeoutMs: TIMEOUT_MS })
@@ -55,13 +69,12 @@ async function lerJson<T>(orca: OrcaCli, args: string[]): Promise<{ code: number
 }
 
 /**
- * Consulta `worker-show` + `task-list` para os dispatches vivos, guardando o resultado por dispatch
- * para não chamar o CLI a cada ciclo. Erros transitórios do CLI não ficam no cache; dispatches que
- * saem da lista de vagas são podados.
+ * Consulta `worker-show` + `task-list` para os dispatches vivos.
+ * `titulo` e `worktree` ficam em cache por dispatch (sem repetir `task-list`); `worker-show` é relido
+ * a cada coleta para atualizar `activity`, `liveness` e `terminal`. Dispatches que saem das vagas são podados.
  */
 export function criarLeitorTarefas(orca: OrcaCli) {
-  /** `TarefaOcupante` = resolvido; `null` = sem tarefa definitiva (sem taskId/runId ou dispatch_not_found). */
-  const cache = new Map<string, TarefaOcupante | null>()
+  const cache = new Map<string, EntradaCache>()
 
   return {
     async coletar(dispatches: readonly string[]): Promise<ReadonlyMap<string, TarefaOcupante>> {
@@ -89,7 +102,8 @@ export function criarLeitorTarefas(orca: OrcaCli) {
       }
 
       for (const dispatch of ativos) {
-        if (cache.has(dispatch)) continue
+        const atual = cache.get(dispatch)
+        if (atual === null) continue // definitivamente sem tarefa
         const r = await lerJson<WorkerShowDoc>(orca, ['orchestration', 'worker-show', '--dispatch', dispatch, '--json'])
         if (!r) continue
         if (r.doc?.ok === false) {
@@ -98,6 +112,12 @@ export function criarLeitorTarefas(orca: OrcaCli) {
         }
         if (r.code !== 0 || r.doc?.ok !== true || !r.doc.result) continue
         const res = r.doc.result
+        const dinamico = estadoDinamico(res)
+        if (atual) {
+          const worktree = atual.worktree ?? nomeWorktree(res.workspace)
+          cache.set(dispatch, { titulo: atual.titulo, worktree, ultimo: { titulo: atual.titulo, worktree, ...dinamico } })
+          continue
+        }
         const taskId = textoNaoVazio(res.taskId)
         const runId = textoNaoVazio(res.runId)
         if (!taskId || !runId) {
@@ -111,28 +131,24 @@ export function criarLeitorTarefas(orca: OrcaCli) {
           cache.set(dispatch, null)
           continue
         }
-        const liveness = textoNaoVazio(res.liveness)?.toLowerCase() ?? null
-        const morto = liveness !== null && LIVENESS_MORTO.has(liveness)
-        const atividadeBruta = textoNaoVazio(res.activity)?.toLowerCase() ?? null
-        const atividade = morto ? 'stopped' : atividadeBruta
-        const estadoTerminal = textoNaoVazio(res.terminalState)?.toLowerCase() ?? null
-        const terminalBruto = textoNaoVazio(res.terminal)
-        const terminal = !morto && terminalBruto && !(estadoTerminal && TERMINAL_FECHADO.has(estadoTerminal)) ? terminalBruto : null
-        cache.set(dispatch, { titulo, worktree: nomeWorktree(res.workspace), atividade, terminal })
+        const worktree = nomeWorktree(res.workspace)
+        cache.set(dispatch, { titulo, worktree, ultimo: { titulo, worktree, ...dinamico } })
       }
 
       const saida = new Map<string, TarefaOcupante>()
       for (const dispatch of ativos) {
-        const t = cache.get(dispatch)
-        if (t) saida.set(dispatch, t)
+        const entrada = cache.get(dispatch)
+        if (entrada) saida.set(dispatch, entrada.ultimo)
       }
       return saida
     },
 
-    /** Remove o handle do terminal no cache quando o Orca confirma que ele não existe mais. */
+    /** Remove o handle do terminal do último estado em cache quando o Orca confirma que ele não existe mais. */
     limparTerminal(terminal: string): void {
-      for (const [id, tarefa] of cache) {
-        if (tarefa?.terminal === terminal) cache.set(id, { ...tarefa, terminal: null })
+      for (const [id, entrada] of cache) {
+        if (entrada && entrada.ultimo.terminal === terminal) {
+          cache.set(id, { ...entrada, ultimo: { ...entrada.ultimo, terminal: null } })
+        }
       }
     },
   }
