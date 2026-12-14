@@ -49,6 +49,20 @@ test('cota: só conta ativa, uma janela por aviso e cada uma com a sua chave', (
     ['alerta_curta:a'],
   )
   assert.equal(a[0].titulo, 'a is over 80% in the 5 h window')
+  assert.equal(a[0].corpo, '90% used. The pool only uses it when no other account is available.')
+})
+
+test('cota: o corpo traz o reset da janela quando a medida o tem', () => {
+  const reset = new Date(2026, 11, 18, 20, 0).getTime()
+  const e = estado([], [conta('a', { longa: 85, alerta_longa: true, reset_longa_ts: reset })])
+  const esperado = new Intl.DateTimeFormat('pt-BR', {
+    weekday: 'short',
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(reset)
+  assert.equal(avisosDoEstado(e, 'pt-BR')[0].corpo, `85% usado; reset ${esperado}. O pool só a usa se não houver outra.`)
 })
 
 test('sem alerta nem cota alta não há aviso; erro de medida e Orca fora do ar ficam só no painel', () => {

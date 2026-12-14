@@ -14,7 +14,8 @@ const pt = {
   semLoginCongelada: 'O Orca parou de medir a conta. Confira o login no CLI da conta e atualize o uso no Orca.',
   cota: (conta: string, limite: number, janela: 'curta' | 'longa') =>
     `${conta} passou de ${limite}% ${janela === 'curta' ? 'nas 5 h' : 'na semana'}`,
-  cotaCorpo: (usado: number) => `${usado}% usado. O pool só a usa se não houver outra.`,
+  cotaCorpo: (usado: number, reset: string | null) =>
+    `${usado}% usado${reset ? `; reset ${reset}` : ''}. O pool só a usa se não houver outra.`,
 }
 const en: typeof pt = {
   parado: 'Stopped test',
@@ -25,8 +26,14 @@ const en: typeof pt = {
   semLoginCorpo: acao => `The pool stopped using the account.${acao ? ` To fix it: ${acao}` : ''}`,
   semLoginCongelada: "Orca stopped measuring the account. Check the sign-in in the account's CLI, then refresh usage in Orca.",
   cota: (conta, limite, janela) => `${conta} is over ${limite}% ${janela === 'curta' ? 'in the 5 h window' : 'for the week'}`,
-  cotaCorpo: usado => `${usado}% used. The pool only uses it when no other account is available.`,
+  cotaCorpo: (usado, reset) =>
+    `${usado}% used${reset ? `; resets ${reset}` : ''}. The pool only uses it when no other account is available.`,
 }
+
+const quando = (ts: number | null | undefined, idioma: string) =>
+  ts == null
+    ? null
+    : new Intl.DateTimeFormat(idioma, { weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }).format(ts)
 
 const textosPara = (idioma: string) => (idioma.toLowerCase().startsWith('pt') ? pt : en)
 
@@ -59,9 +66,17 @@ export function avisosDoEstado(e: Estado, idioma: string): Aviso[] {
   for (const c of e.pool.contas) {
     if (!c.ativo || !c.cota) continue
     if (c.cota.alerta_curta)
-      avisos.push({ chave: `alerta_curta:${c.nome}`, titulo: x.cota(c.nome, CURTA_MAX, 'curta'), corpo: x.cotaCorpo(c.cota.curta ?? 0) })
+      avisos.push({
+        chave: `alerta_curta:${c.nome}`,
+        titulo: x.cota(c.nome, CURTA_MAX, 'curta'),
+        corpo: x.cotaCorpo(c.cota.curta ?? 0, quando(c.cota.reset_curta_ts, idioma)),
+      })
     if (c.cota.alerta_longa)
-      avisos.push({ chave: `alerta_longa:${c.nome}`, titulo: x.cota(c.nome, LONGA_MAX, 'longa'), corpo: x.cotaCorpo(c.cota.longa ?? 0) })
+      avisos.push({
+        chave: `alerta_longa:${c.nome}`,
+        titulo: x.cota(c.nome, LONGA_MAX, 'longa'),
+        corpo: x.cotaCorpo(c.cota.longa ?? 0, quando(c.cota.reset_longa_ts, idioma)),
+      })
   }
   return avisos
 }
