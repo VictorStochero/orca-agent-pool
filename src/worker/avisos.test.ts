@@ -114,8 +114,10 @@ test('interruptor desligado não notifica; ligar depois não avisa o que já est
 
 test('falha ao mostrar uma notificação não derruba a verificação nem repete o aviso', async () => {
   const vistos: string[] = []
+  const logs: string[] = []
   let falhar = true
   const verificar = criarAvisos({
+    erro: m => void logs.push(m),
     mostrar: a => {
       if (falhar) throw new Error('sem permissão')
       vistos.push(a.chave)
@@ -124,6 +126,7 @@ test('falha ao mostrar uma notificação não derruba a verificação nem repete
     idioma: () => 'en',
   })
   await verificar(estado([parado, semLogin]))
+  assert.deepEqual(logs, ['notificação teste_parado:99: sem permissão', 'notificação sem_login:team: sem permissão'])
   falhar = false
   await verificar(estado([parado, semLogin]))
   assert.deepEqual(vistos, [])

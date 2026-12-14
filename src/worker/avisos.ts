@@ -70,6 +70,7 @@ type Opcoes = {
   mostrar: (a: Aviso) => unknown
   ligado: () => boolean | Promise<boolean>
   idioma: () => string | Promise<string>
+  erro?: (mensagem: string) => void
 }
 
 /**
@@ -89,8 +90,9 @@ export function criarAvisos(o: Opcoes): (e: Estado) => Promise<void> {
     for (const a of novos) {
       try {
         await o.mostrar(a)
-      } catch {
+      } catch (e) {
         // shortcut: notificação recusada (sem permissão, Orca fechado) não se repete; volta quando a condição sumir e reaparecer.
+        o.erro?.(`notificação ${a.chave}: ${e instanceof Error ? e.message : String(e)}`)
       }
     }
   }

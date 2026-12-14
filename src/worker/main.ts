@@ -74,6 +74,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   // --- notificações do sistema: o painel guarda o interruptor e o idioma; o worker não tem `env.locale` ---
   const notificar = criarAvisos({
     mostrar: a => orca.host.call('notifications.show', { title: a.titulo, body: a.corpo }),
+    erro: orca.log,
     ligado: async () => (await orca.storage.get(CHAVE_NOTIFICAR)) !== false,
     idioma: async () => {
       const v = await orca.storage.get(CHAVE_IDIOMA)
