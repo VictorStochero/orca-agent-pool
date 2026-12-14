@@ -1336,6 +1336,13 @@ test('Configurações > Painel: intervalo de atualização (15 a 3600 s) grava n
   assert.deepEqual(view.refusals, [])
 })
 
+test('o painel guarda o idioma do Orca no storage para o worker traduzir as notificações do sistema', async () => {
+  const host = mockHost({ capabilities: ['storage:own'], requests: { 'estado.ler': () => estadoExemplo } })
+  view = await mount(panel, { host, locale: 'pt-BR' })
+  assert.equal(host.data().storage['painel.idioma'], 'pt-BR')
+  assert.deepEqual(view.refusals, [])
+})
+
 const faltando: Requisitos = {
   ok: false,
   itens: [

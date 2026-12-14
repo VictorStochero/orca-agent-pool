@@ -1,6 +1,6 @@
 // Seção Configurações: um seletor de assunto (cabe em painel estreito); a edição das contas, da fila, do pool etc. fica no módulo de cada uma.
-import { atom, Collapsible, Input, read, Select, Stack, set, storage, Text, update } from 'orca'
-import { CHAVE_INTERVALO, type Estado, INTERVALO_S } from '../protocol'
+import { atom, Collapsible, env, Input, read, Select, Stack, set, storage, Text, update } from 'orca'
+import { CHAVE_IDIOMA, CHAVE_INTERVALO, type Estado, INTERVALO_S } from '../protocol'
 import { type Campo, ComDica, Mensagem, pendentes, Salvar, Secao } from './comum'
 import { ConfigContas, camposContas } from './contas'
 import { avisar, edicoes, mudar } from './estado'
@@ -15,6 +15,11 @@ const intervalo = atom(INTERVALO_S.padrao)
 /** Traz para o painel o intervalo já gravado. */
 export function carregarIntervalo(): void {
   void storage.get(CHAVE_INTERVALO).then(v => typeof v === 'number' && set(intervalo, v))
+}
+
+/** O worker não conhece o idioma do Orca; as notificações do sistema saem no que o painel guardou aqui. */
+export function guardarIdioma(): void {
+  void storage.set(CHAVE_IDIOMA, env.locale).catch(() => undefined)
 }
 
 async function salvarIntervalo(): Promise<void> {

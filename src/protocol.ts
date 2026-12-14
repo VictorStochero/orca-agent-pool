@@ -132,6 +132,9 @@ export type IdInstalavel = Exclude<IdRequisito, 'orca'>
 
 /** Chave do storage com o intervalo da atualização automática: o painel grava, o worker lê e reprograma. */
 export const CHAVE_INTERVALO = 'atualizacao.intervalo_s'
+/** Chaves do storage que o painel grava e o worker lê: interruptor das notificações do sistema (ausente = ligado) e o idioma do painel (BCP-47). */
+export const CHAVE_NOTIFICAR = 'notificacoes.sistema'
+export const CHAVE_IDIOMA = 'painel.idioma'
 /** Faixa do intervalo, em segundos. */
 export const INTERVALO_S = { padrao: 60, min: 15, max: 3600 }
 
