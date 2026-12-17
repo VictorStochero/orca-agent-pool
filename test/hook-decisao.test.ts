@@ -305,6 +305,7 @@ describe('decidir', () => {
       assert.equal(decidirArquivo({ caminho: '~/.agents/agent-pool/config.json', ...opts }).permitir, false)
       assert.equal(decidirArquivo({ caminho: '~/.codex/config.toml', ...opts }).permitir, false)
       assert.equal(decidirArquivo({ caminho: '~/.gemini/config/hooks.json', ...opts }).permitir, false)
+      assert.equal(decidirArquivo({ caminho: '~/.gemini/settings.json', ...opts }).permitir, false)
       assert.equal(decidirArquivo({ caminho: link, ...opts }).permitir, false)
       assert.equal(decidirArquivo({ caminho: '.claude/settings.json', ...opts }).permitir, true)
       assert.equal(decidirArquivo({ caminho: '/tmp/settings.json', ...opts }).permitir, true)

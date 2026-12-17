@@ -583,7 +583,26 @@ describe('hook', () => {
         assert.deepEqual([r.code, r.out, r.err], [0, '', ''], stdin)
       }
     }
-    assert.equal((await rodar(novoHome(), ['hook', 'gemini'])).code, 2)
+    assert.equal((await rodar(novoHome(), ['hook', 'desconhecido'])).code, 2)
+  })
+  it('gemini: permite run_shell_command normal com stdout vazio e nega teste/arquivo protegido com deny', async () => {
+    const home = novoHome()
+    const ok = await rodar(home, ['hook', 'gemini'], {
+      stdin: JSON.stringify({ tool_name: 'run_shell_command', tool_input: { command: 'git status' } }),
+    })
+    assert.deepEqual([ok.code, ok.out, ok.err], [0, '', ''])
+
+    const teste = await rodar(home, ['hook', 'gemini'], {
+      stdin: JSON.stringify({ tool_name: 'run_shell_command', tool_input: { command: 'npm test' } }),
+    })
+    assert.equal(teste.code, 0)
+    assert.equal(JSON.parse(teste.out).decision, 'deny')
+
+    const edit = await rodar(home, ['hook', 'gemini'], {
+      stdin: JSON.stringify({ tool_name: 'write_file', tool_input: { file_path: join(home, '.gemini', 'settings.json') } }),
+    })
+    assert.equal(edit.code, 0)
+    assert.equal(JSON.parse(edit.out).decision, 'deny')
   })
   it('antigravity: permite com decision allow, nega teste fora da fila e escrita em config protegida', async () => {
     const home = novoHome()

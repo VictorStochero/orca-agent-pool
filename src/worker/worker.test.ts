@@ -332,6 +332,7 @@ test('hooks: estado, remover (arquivo volta ao original) e reinstalar; agente de
     { agente: 'claude', estado: 'ausente', arquivos: [join('~', '.claude', 'settings.json')] },
     { agente: 'codex', estado: 'ausente', arquivos: [join('~', '.codex', 'hooks.json')] },
     { agente: 'antigravity', estado: 'ausente', arquivos: [join('~', '.gemini', 'config', 'hooks.json')] },
+    { agente: 'gemini', estado: 'ausente', arquivos: [join('~', '.gemini', 'settings.json')] },
   ])
   const depois = await w.request('hooks.reinstalar', { agente: 'claude' })
   assert.equal(depois[0].estado, 'instalado')
@@ -343,7 +344,7 @@ test('hooks: estado, remover (arquivo volta ao original) e reinstalar; agente de
   assert.equal(readFileSync(join(casa, '.claude', 'settings.json'), 'utf8'), original)
 
   for (const m of ['hooks.remover', 'hooks.reinstalar'] as const) {
-    await assert.rejects(w.request(m, { agente: 'gemini' }), (x: unknown) => (x as { code?: string }).code === 'agente_invalido')
+    await assert.rejects(w.request(m, { agente: 'kimi' }), (x: unknown) => (x as { code?: string }).code === 'agente_invalido')
   }
   await w.deactivate()
 })
@@ -396,7 +397,7 @@ test('remover hook volta a travar os requisitos; instalar pelos requisitos põe 
   assert.deepEqual(hooks.arquivos, [join('~', '.claude', 'settings.json')])
   await w.request('requisitos.instalar', { id: 'hooks' })
   const estado = Object.fromEntries((await w.request('hooks.estado')).map(h => [h.agente, h.estado]))
-  assert.deepEqual(estado, { claude: 'instalado', codex: 'instalado', antigravity: 'ausente' })
+  assert.deepEqual(estado, { claude: 'instalado', codex: 'instalado', antigravity: 'ausente', gemini: 'ausente' })
   await w.deactivate()
 })
 

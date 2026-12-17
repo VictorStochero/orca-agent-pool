@@ -465,7 +465,7 @@ const en: typeof pt = {
       lancador:
         "The agent-pool command that agents, the skill and the hooks call (writer, slot, test, hook). It is a short script that runs this plugin's CLI with Orca's runtime.",
       hooks:
-        'Before shell commands or config edits in Claude Code, Codex and Antigravity (agy), the agent calls agent-pool hook. The hook only reads the call, sends nothing over the network and lets normal work through: it refuses a bare test (such as php artisan test or npm test), telling the agent the queued command; refuses orca orchestration worker-start without a slot reservation; and prevents agents from altering pool configuration or permission/hook files. Before writing, it keeps a copy of the original file in ~/.agents/agent-pool/state/backup/. In Codex, Codex itself asks you to trust the hook the first time.',
+        'Before shell commands or config edits in Claude Code, Codex, Antigravity (agy) and Gemini CLI, the agent calls agent-pool hook. The hook only reads the call, sends nothing over the network and lets normal work through: it refuses a bare test (such as php artisan test or npm test), telling the agent the queued command; refuses orca orchestration worker-start without a slot reservation; and prevents agents from altering pool configuration or permission/hook files. Before writing, it keeps a copy of the original file in ~/.agents/agent-pool/state/backup/. In Codex, Codex itself asks you to trust the hook the first time.',
     },
     porque: {
       orca: 'Without version 1.4.248 or newer the plugin does not run. Update Orca.',

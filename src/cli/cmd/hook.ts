@@ -34,7 +34,9 @@ export function comandoDe(entrada: unknown): string | null {
     const cmd = e.toolCall.args?.CommandLine
     return typeof cmd === 'string' ? cmd : null
   }
-  if (e?.tool_name && !/^(?:functions\.)?(?:Bash|PowerShell|exec_command|shell|shell_command)$/i.test(e.tool_name)) return null
+  if (e?.tool_name && !/^(?:functions\.)?(?:Bash|PowerShell|exec_command|shell|shell_command|run_shell_command)$/i.test(e.tool_name)) {
+    return null
+  }
   const v = valorDoComando(e)
   if (typeof v === 'string') return v
   if (Array.isArray(v) && v.every(x => typeof x === 'string')) {
@@ -51,8 +53,8 @@ export function arquivosEditadosDe(entrada: unknown): string[] {
     const p = e.toolCall.args?.Path
     return typeof p === 'string' && p ? [p] : []
   }
-  if (e.tool_name && /^(?:Edit|Write|NotebookEdit)$/i.test(e.tool_name)) {
-    const p = e.tool_input?.file_path ?? e.tool_input?.notebook_path
+  if (e.tool_name && /^(?:Edit|Write|NotebookEdit|write_file|replace)$/i.test(e.tool_name)) {
+    const p = e.tool_input?.file_path ?? e.tool_input?.notebook_path ?? e.tool_input?.path
     return typeof p === 'string' && p ? [p] : []
   }
   if (e.tool_name && /^(?:functions\.)?apply_patch$/i.test(e.tool_name)) {
@@ -63,12 +65,12 @@ export function arquivosEditadosDe(entrada: unknown): string[] {
   return []
 }
 
-function responderNegado(ctx: Ctx, agente: 'claude' | 'codex' | 'antigravity', mensagem: string): number {
+function responderNegado(ctx: Ctx, agente: 'claude' | 'codex' | 'antigravity' | 'gemini', mensagem: string): number {
   if (agente === 'claude') {
     ctx.err(mensagem)
     return 2
   }
-  if (agente === 'antigravity') {
+  if (agente === 'antigravity' || agente === 'gemini') {
     ctx.out(JSON.stringify({ decision: 'deny', reason: mensagem }))
     return 0
   }
@@ -79,12 +81,12 @@ function responderNegado(ctx: Ctx, agente: 'claude' | 'codex' | 'antigravity', m
   return 0
 }
 
-/** agent-pool hook <claude|codex|antigravity>: lê o JSON do PreToolUse e responde no formato do agente. JSON ilegível libera. */
+/** agent-pool hook <claude|codex|antigravity|gemini>: lê o JSON do hook e responde no formato do agente. JSON ilegível libera. */
 export async function hook(ctx: Ctx, args: string[]): Promise<number> {
   const t = textosPara(ctx.env)
   const agente = args[0]
-  if (agente !== 'claude' && agente !== 'codex' && agente !== 'antigravity') {
-    throw new Uso(`${t.uso}: agent-pool hook <claude|codex|antigravity>`)
+  if (agente !== 'claude' && agente !== 'codex' && agente !== 'antigravity' && agente !== 'gemini') {
+    throw new Uso(`${t.uso}: agent-pool hook <claude|codex|antigravity|gemini>`)
   }
   let entrada: EntradaHook = null
   try {

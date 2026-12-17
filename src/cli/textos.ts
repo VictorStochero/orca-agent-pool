@@ -19,7 +19,7 @@ const pt = {
   writer [--reserve <tag>]                  escolhe o escritor (e reserva a vaga)
   second --family <família do escritor>     escolhe a segunda opinião (de outra família)
   slot take <conta> <dono> | swap <prov> <dispatch> | release <dispatch> | free
-  status [--json]   config get|set …   measure [conta]   doctor   hook <claude|codex|antigravity>
+  status [--json]   config get|set …   measure [conta]   doctor   hook <claude|codex|antigravity|gemini>
 códigos: 0 ok, 2 uso inválido, 75 sem vaga ou espera esgotada`,
   uso: 'uso',
   vazio: '(vazio)',
@@ -100,7 +100,7 @@ const en: Textos = {
   writer [--reserve <tag>]                  choose a writer (and reserve a slot)
   second --family <writer's family>        choose a second opinion (from another family)
   slot take <account> <owner> | swap <reservation> <dispatch> | release <dispatch> | free
-  status [--json]   config get|set …   measure [account]   doctor   hook <claude|codex|antigravity>
+  status [--json]   config get|set …   measure [account]   doctor   hook <claude|codex|antigravity|gemini>
 exit codes: 0 ok, 2 invalid usage, 75 no slot or wait timed out`,
   uso: 'usage',
   vazio: '(empty)',

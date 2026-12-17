@@ -80,6 +80,7 @@ function alvosProtegidos(home: string, configDirs: string[] = []): Set<string> {
     join(home, '.codex', 'hooks.json'),
     join(home, '.codex', 'config.toml'),
     join(home, '.gemini', 'config', 'hooks.json'),
+    join(home, '.gemini', 'settings.json'),
   ]
   for (const dir of configDirs) {
     if (!dir) continue
