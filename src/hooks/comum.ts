@@ -5,12 +5,14 @@ import { acharAgente } from '../core/catalogo.ts'
 import { CARACTERE_PROIBIDO } from '../core/lancador.ts'
 import { expandirHome, paths } from '../core/paths.ts'
 import type { Config } from '../core/tipos.ts'
+import { antigravity } from './antigravity.ts'
 import { claude } from './claude.ts'
 import { codex } from './codex.ts'
+import { gemini } from './gemini.ts'
 import { alvoReal, gravar } from './gravar.ts'
 
-export type AgenteHook = 'claude' | 'codex'
-export const AGENTES_HOOK: readonly AgenteHook[] = ['claude', 'codex']
+export type AgenteHook = 'claude' | 'codex' | 'antigravity' | 'gemini'
+export const AGENTES_HOOK: readonly AgenteHook[] = ['claude', 'codex', 'antigravity', 'gemini']
 
 /** Agentes que precisam de hook: os das contas da config. */
 export function agentesComHook(c: Config): AgenteHook[] {
@@ -39,6 +41,8 @@ export function pastasDasContas(c: Config, home: string): Pastas {
 
 type Spec = {
   agente: string
+  chaveRaiz?: string
+  chaveEvento?: string
   pasta: (home: string) => string
   arquivo: (dir: string) => string
   grupo: (lancador: string) => Record<string, unknown>
@@ -46,7 +50,7 @@ type Spec = {
 // biome-ignore lint/suspicious/noExplicitAny: JSON de configuração do agente, sem schema nosso
 type Json = Record<string, any>
 
-const SPECS: Record<AgenteHook, Spec> = { claude, codex }
+const SPECS: Record<AgenteHook, Spec> = { claude, codex, antigravity, gemini }
 
 /** Pasta de config que o agente usa quando a conta não define `config`. */
 export const pastaPadrao = (a: AgenteHook, home: string): string => SPECS[a].pasta(home)
@@ -81,15 +85,15 @@ function comNosso(grupos: unknown[], a: AgenteHook, novo: Json): unknown[] {
 
 type Lido = { texto: string | null; obj: Json } | { erro: string }
 
-function ler(arquivo: string): Lido {
+function ler(arquivo: string, chaveRaiz = 'hooks', chaveEvento = 'PreToolUse'): Lido {
   if (!existsSync(arquivo)) return { texto: null, obj: {} }
   try {
     const texto = readFileSync(arquivo, 'utf8')
     const obj = texto.trim() === '' ? {} : JSON.parse(texto)
     if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { erro: 'raiz_invalida' }
-    if (obj.hooks !== undefined && (typeof obj.hooks !== 'object' || obj.hooks === null || Array.isArray(obj.hooks)))
+    if (obj[chaveRaiz] !== undefined && (typeof obj[chaveRaiz] !== 'object' || obj[chaveRaiz] === null || Array.isArray(obj[chaveRaiz])))
       return { erro: 'hooks_invalido' }
-    if (obj.hooks?.PreToolUse !== undefined && !Array.isArray(obj.hooks.PreToolUse)) return { erro: 'pretooluse_invalido' }
+    if (obj[chaveRaiz]?.[chaveEvento] !== undefined && !Array.isArray(obj[chaveRaiz][chaveEvento])) return { erro: 'pretooluse_invalido' }
     return { texto, obj }
   } catch (e) {
     return { erro: (e as Error).message }
@@ -151,19 +155,21 @@ export function instalarHooks(home: string, agentes: AgenteHook[], lancador: str
   return agentes.flatMap(a =>
     alvosDe(home, a, pastas).map((alvo): ResultadoInstalar => {
       const spec = SPECS[a]
+      const chave = spec.chaveRaiz ?? 'hooks'
+      const evento = spec.chaveEvento ?? 'PreToolUse'
       const { arquivo, dir } = alvo
       // O comando do hook põe o caminho do lançador entre aspas duplas, como o próprio lançador faz com os dele.
       if (CARACTERE_PROIBIDO.test(lancador)) return { agente: a, pasta: dir, estado: 'erro', erro: 'caminho_invalido' }
       try {
-        const l = ler(arquivo)
+        const l = ler(arquivo, chave, evento)
         if ('erro' in l) return { agente: a, pasta: dir, estado: 'erro', erro: l.erro }
         const novo: Json = spec.grupo(lancador)
-        const grupos: unknown[] = l.obj.hooks?.PreToolUse ?? []
+        const grupos: unknown[] = l.obj[chave]?.[evento] ?? []
         const bak = backup(home, nomeBackup(spec.agente, alvo), arquivo)
         const depois = comNosso(grupos, a, novo)
         let mudou = false
         if (JSON.stringify(depois) !== JSON.stringify(grupos)) {
-          l.obj.hooks = { ...l.obj.hooks, PreToolUse: depois }
+          l.obj[chave] = { ...l.obj[chave], [evento]: depois }
           gravar(arquivo, serializar(l.obj, l.texto))
           mudou = true
         }
@@ -182,15 +188,17 @@ export function removerHooks(home: string, agentes: AgenteHook[], pastas?: Pasta
   return agentes.flatMap(a =>
     alvosDe(home, a, pastas, soPastas).map((alvo): ResultadoRemover => {
       const { arquivo, dir } = alvo
+      const chave = SPECS[a].chaveRaiz ?? 'hooks'
+      const evento = SPECS[a].chaveEvento ?? 'PreToolUse'
       try {
-        const l = ler(arquivo)
+        const l = ler(arquivo, chave, evento)
         if ('erro' in l) return { agente: a, pasta: dir, estado: 'erro', erro: l.erro }
-        const grupos: unknown[] = l.obj.hooks?.PreToolUse ?? []
+        const grupos: unknown[] = l.obj[chave]?.[evento] ?? []
         if (!grupos.some(g => temNosso(g, a))) return { agente: a, pasta: dir, estado: 'ausente' }
         const resto = grupos.flatMap((g): unknown[] => (temNosso(g, a) ? semNosso(g, a) : [g]))
-        if (resto.length) l.obj.hooks.PreToolUse = resto
-        else delete l.obj.hooks.PreToolUse
-        if (Object.keys(l.obj.hooks).length === 0) delete l.obj.hooks
+        if (resto.length) l.obj[chave][evento] = resto
+        else delete l.obj[chave][evento]
+        if (Object.keys(l.obj[chave]).length === 0) delete l.obj[chave]
         const orig = caminhoBackup(home, nomeBackup(SPECS[a].agente, alvo), arquivo)
         // Arquivo que o próprio plugin criou e que ficou vazio sai inteiro; a marca e a cópia vazia saem junto.
         if (Object.keys(l.obj).length === 0 && existsSync(`${orig}.ausente`)) {
@@ -213,9 +221,11 @@ export type EstadoHook = { agente: string; pasta: string; arquivo: string; estad
 export function estadoHooks(home: string, lancador: string, pastas?: Pastas): EstadoHook[] {
   return AGENTES_HOOK.flatMap(a =>
     alvosDe(home, a, pastas).map((alvo): EstadoHook => {
-      const l = ler(alvo.arquivo)
+      const chave = SPECS[a].chaveRaiz ?? 'hooks'
+      const evento = SPECS[a].chaveEvento ?? 'PreToolUse'
+      const l = ler(alvo.arquivo, chave, evento)
       if ('erro' in l) return { agente: a, pasta: alvo.dir, arquivo: alvo.arquivo, estado: 'erro', erro: l.erro }
-      const grupos: unknown[] = l.obj.hooks?.PreToolUse ?? []
+      const grupos: unknown[] = l.obj[chave]?.[evento] ?? []
       const estado = !grupos.some(g => temNosso(g, a))
         ? 'ausente'
         : JSON.stringify(comNosso(grupos, a, SPECS[a].grupo(lancador))) === JSON.stringify(grupos)

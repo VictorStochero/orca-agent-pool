@@ -399,7 +399,9 @@ describe('second, measure e doctor', () => {
       join(home, '.claude', 'settings.json'),
       JSON.stringify({
         hooks: {
-          PreToolUse: [{ matcher: 'Bash|PowerShell', hooks: [{ type: 'command', command: `"${caminhoLancador(lancador)}" hook claude` }] }],
+          PreToolUse: [
+            { matcher: 'Bash|PowerShell|Edit|Write', hooks: [{ type: 'command', command: `"${caminhoLancador(lancador)}" hook claude` }] },
+          ],
         },
       }),
     )
@@ -581,7 +583,103 @@ describe('hook', () => {
         assert.deepEqual([r.code, r.out, r.err], [0, '', ''], stdin)
       }
     }
-    assert.equal((await rodar(novoHome(), ['hook', 'gemini'])).code, 2)
+    assert.equal((await rodar(novoHome(), ['hook', 'desconhecido'])).code, 2)
+  })
+  it('gemini: permite run_shell_command normal com stdout vazio e nega teste/arquivo protegido com deny', async () => {
+    const home = novoHome()
+    const ok = await rodar(home, ['hook', 'gemini'], {
+      stdin: JSON.stringify({ tool_name: 'run_shell_command', tool_input: { command: 'git status' } }),
+    })
+    assert.deepEqual([ok.code, ok.out, ok.err], [0, '', ''])
+
+    const teste = await rodar(home, ['hook', 'gemini'], {
+      stdin: JSON.stringify({ tool_name: 'run_shell_command', tool_input: { command: 'npm test' } }),
+    })
+    assert.equal(teste.code, 0)
+    assert.equal(JSON.parse(teste.out).decision, 'deny')
+
+    const edit = await rodar(home, ['hook', 'gemini'], {
+      stdin: JSON.stringify({ tool_name: 'write_file', tool_input: { file_path: join(home, '.gemini', 'settings.json') } }),
+    })
+    assert.equal(edit.code, 0)
+    assert.equal(JSON.parse(edit.out).decision, 'deny')
+
+    const emPasta = await rodar(home, ['hook', 'gemini'], {
+      stdin: JSON.stringify({
+        tool_name: 'run_shell_command',
+        tool_input: { command: 'echo {} > settings.json', directory: join(home, '.gemini') },
+      }),
+    })
+    assert.equal(emPasta.code, 0)
+    assert.equal(JSON.parse(emPasta.out).decision, 'deny')
+    const foraDaPasta = await rodar(home, ['hook', 'gemini'], {
+      stdin: JSON.stringify({ tool_name: 'run_shell_command', tool_input: { command: 'echo {} > settings.json', directory: home } }),
+    })
+    assert.deepEqual([foraDaPasta.code, foraDaPasta.out], [0, ''])
+
+    // Gemini CLI atual: `dir_path` relativo à raiz do workspace (ele mesmo recusa pasta fora dela, como ~/.gemini).
+    const projeto = join(home, 'proj')
+    mkdirSync(join(projeto, 'a', 'b'), { recursive: true })
+    const subpasta = (comando: string) =>
+      rodar(home, ['hook', 'gemini'], {
+        cwd: projeto,
+        stdin: JSON.stringify({ tool_name: 'run_shell_command', tool_input: { command: comando, dir_path: 'a/b' } }),
+      })
+    const dirPath = await subpasta('echo {} > ../../../.claude/settings.json')
+    assert.equal(dirPath.code, 0)
+    assert.equal(JSON.parse(dirPath.out).decision, 'deny')
+    const noProjeto = await subpasta('echo {} > ../../settings.json')
+    assert.deepEqual([noProjeto.code, noProjeto.out], [0, ''])
+  })
+  it('antigravity: permite com decision allow, nega teste fora da fila e escrita em config protegida', async () => {
+    const home = novoHome()
+    const ok = await rodar(home, ['hook', 'antigravity'], {
+      stdin: JSON.stringify({ toolCall: { name: 'run_command', args: { CommandLine: 'git status' } } }),
+    })
+    assert.deepEqual([ok.code, JSON.parse(ok.out)], [0, { decision: 'allow' }])
+
+    const teste = await rodar(home, ['hook', 'antigravity'], {
+      stdin: JSON.stringify({ toolCall: { name: 'run_command', args: { CommandLine: 'pytest -q' } } }),
+    })
+    assert.equal(teste.code, 0)
+    assert.equal(JSON.parse(teste.out).decision, 'deny')
+
+    const edit = await rodar(home, ['hook', 'antigravity'], {
+      stdin: JSON.stringify({ toolCall: { name: 'write_file', args: { Path: join(home, '.claude', 'settings.json') } } }),
+    })
+    assert.equal(edit.code, 0)
+    assert.equal(JSON.parse(edit.out).decision, 'deny')
+
+    const emPasta = await rodar(home, ['hook', 'antigravity'], {
+      stdin: JSON.stringify({
+        toolCall: { name: 'run_command', args: { CommandLine: 'echo {} > settings.json', Cwd: join(home, '.claude') } },
+      }),
+    })
+    assert.equal(emPasta.code, 0)
+    assert.equal(JSON.parse(emPasta.out).decision, 'deny')
+  })
+  it('claude e codex bloqueiam Edit/Write/apply_patch em arquivos protegidos e config set', async () => {
+    const home = novoHome()
+    const claudeEdit = await rodar(home, ['hook', 'claude'], {
+      stdin: JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: join(home, '.claude', 'settings.json') } }),
+    })
+    assert.equal(claudeEdit.code, 2)
+    assert.match(claudeEdit.err, /arquivo protegido/)
+
+    const claudeSet = await rodar(home, ['hook', 'claude'], {
+      stdin: JSON.stringify({ tool_name: 'Bash', tool_input: { command: '~/.agents/bin/agent-pool config set pool.teto=0' } }),
+    })
+    assert.equal(claudeSet.code, 2)
+    assert.match(claudeSet.err, /configuração do agent-pool bloqueada/)
+
+    const codexPatch = await rodar(home, ['hook', 'codex'], {
+      stdin: JSON.stringify({
+        tool_name: 'apply_patch',
+        tool_input: { input: `*** Begin Patch\n*** Update File: ${join(home, '.codex', 'hooks.json')}\n*** End Patch` },
+      }),
+    })
+    assert.equal(codexPatch.code, 0)
+    assert.equal(JSON.parse(codexPatch.out).hookSpecificOutput.permissionDecision, 'deny')
   })
 })
 

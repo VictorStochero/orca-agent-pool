@@ -33,4 +33,4 @@ Exit 75 means the queue stayed busy for too long: run the same command again. Th
 ## Seeing and changing the state
 - `~/.agents/bin/agent-pool status` (or `--json`): accounts, slots, quotas, tests running and waiting.
 - `~/.agents/bin/agent-pool doctor`: checks the launcher, this skill and the agent hooks.
-- Configuration is edited in the Orca panel "Agent Pool" (or `~/.agents/bin/agent-pool config get|set`). Do not edit `~/.agents/agent-pool/` by hand.
+- `~/.agents/bin/agent-pool config get` reads the pool settings. Never run `~/.agents/bin/agent-pool config set` or edit `~/.agents/agent-pool/` or agent permission/hook files as an agent (the hook blocks it): only the user changes configuration in the Orca "Agent Pool" panel or manually in a terminal.

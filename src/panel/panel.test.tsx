@@ -536,7 +536,7 @@ test('Desinstalar recusado mostra o erro traduzido e não sai da tela', async ()
   await abrir(view, 'instalacao')
   await view.press({ type: 'Button', text: 'Desinstalar tudo' })
   await view.press({ type: 'Button', text: 'Confirmar: remover tudo' })
-  assert.ok(view.find({ text: /Não foi possível alterar o hook: \/h\/\.claude: "hooks\.PreToolUse" inválido/ }))
+  assert.ok(view.find({ text: /Não foi possível alterar o hook: \/h\/\.claude: lista de hooks do evento inválida/ }))
   assert.ok(view.find({ type: 'Button', text: 'Desinstalar tudo' }))
 })
 
@@ -1037,7 +1037,7 @@ test('Configurações: seção recolhida no fim, com o seletor Fila · Pool · C
   await view.select({ label: 'Assuntos das configurações' }, 'imposicao')
   assert.ok(
     view.find({
-      text: /^Os hooks fazem os agentes usar a fila de testes e reservar vaga antes do worker-start\. São obrigatórios: remover um trava o painel/,
+      text: /^Os hooks fazem os agentes usar a fila de testes, reservar vaga antes do worker-start e não alterar configurações do pool nem permissões\. São obrigatórios: remover um trava o painel/,
     }),
   )
   await view.select({ label: 'Assuntos das configurações' }, 'painel')

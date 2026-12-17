@@ -32,8 +32,8 @@ const pt: Comuns = {
   },
   errosHook: {
     raiz_invalida: 'raiz não é um objeto',
-    hooks_invalido: '"hooks" inválido',
-    pretooluse_invalido: '"hooks.PreToolUse" inválido',
+    hooks_invalido: 'objeto de hooks inválido',
+    pretooluse_invalido: 'lista de hooks do evento inválida',
     caminho_invalido: 'caminho do lançador com aspas, $, crase, % ou quebra de linha',
   },
   outrosCodigos: { skill_sem_origem: 'arquivos da skill ausentes no plugin' },
@@ -61,8 +61,8 @@ const en: Comuns = {
   },
   errosHook: {
     raiz_invalida: 'root is not an object',
-    hooks_invalido: '"hooks" is invalid',
-    pretooluse_invalido: '"hooks.PreToolUse" is invalid',
+    hooks_invalido: 'hooks object is invalid',
+    pretooluse_invalido: 'event hooks list is invalid',
     caminho_invalido: 'launcher path contains quotes, $, a backtick, % or a line break',
   },
   outrosCodigos: { skill_sem_origem: 'skill files missing from the plugin' },

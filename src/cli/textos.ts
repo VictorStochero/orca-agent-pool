@@ -19,7 +19,7 @@ const pt = {
   writer [--reserve <tag>]                  escolhe o escritor (e reserva a vaga)
   second --family <família do escritor>     escolhe a segunda opinião (de outra família)
   slot take <conta> <dono> | swap <prov> <dispatch> | release <dispatch> | free
-  status [--json]   config get|set …   measure [conta]   doctor   hook <claude|codex>
+  status [--json]   config get|set …   measure [conta]   doctor   hook <claude|codex|antigravity|gemini>
 códigos: 0 ok, 2 uso inválido, 75 sem vaga ou espera esgotada`,
   uso: 'uso',
   vazio: '(vazio)',
@@ -87,6 +87,10 @@ códigos: 0 ok, 2 uso inválido, 75 sem vaga ou espera esgotada`,
     `Execute o trecho de teste pela fila: troque \`${trecho}\` por \`${prefixo}"${lancador}" test -- ${trecho}\` (se sair 75, espere e rode de novo).`,
   hookSemReserva: (lancador: string, prefixo = '') =>
     `\`worker-start\` sem reserva de vaga. Reserve num comando anterior, ou encadeie a reserva com \`&&\` antes do worker-start, sem pipe: \`${prefixo}"${lancador}" writer --reserve <tag>\` (escritor) ou \`${prefixo}"${lancador}" slot take <conta> res-<tag>\` e, depois do recibo do worker-start, \`${prefixo}"${lancador}" slot swap res-<tag> <dispatch>\`.`,
+  hookConfigNegada:
+    'Alteração da configuração do agent-pool bloqueada para agentes: ajuste pelo painel "Agent Pool" no Orca ou manualmente no terminal.',
+  hookArquivoProtegido: (alvo: string) =>
+    `Alteração bloqueada em arquivo protegido (${alvo}): permissões, hooks e configuração do agent-pool só podem ser alterados pelo usuário.`,
 }
 
 type Textos = { [K in keyof typeof pt]: (typeof pt)[K] }
@@ -96,7 +100,7 @@ const en: Textos = {
   writer [--reserve <tag>]                  choose a writer (and reserve a slot)
   second --family <writer's family>        choose a second opinion (from another family)
   slot take <account> <owner> | swap <reservation> <dispatch> | release <dispatch> | free
-  status [--json]   config get|set …   measure [account]   doctor   hook <claude|codex>
+  status [--json]   config get|set …   measure [account]   doctor   hook <claude|codex|antigravity|gemini>
 exit codes: 0 ok, 2 invalid usage, 75 no slot or wait timed out`,
   uso: 'usage',
   vazio: '(empty)',
@@ -160,6 +164,10 @@ exit codes: 0 ok, 2 invalid usage, 75 no slot or wait timed out`,
     `Run the test part through the queue: replace \`${trecho}\` with \`${prefixo}"${lancador}" test -- ${trecho}\` (if it exits 75, wait and run again).`,
   hookSemReserva: (lancador, prefixo = '') =>
     `\`worker-start\` without a slot reservation. Reserve in a previous command, or chain the reservation with \`&&\` before worker-start, without a pipe: \`${prefixo}"${lancador}" writer --reserve <tag>\` (writer) or \`${prefixo}"${lancador}" slot take <account> res-<tag>\` and, after the worker-start receipt, \`${prefixo}"${lancador}" slot swap res-<tag> <dispatch>\`.`,
+  hookConfigNegada:
+    'Changing agent-pool configuration is blocked for agents: update it in the "Agent Pool" panel in Orca or manually in a terminal.',
+  hookArquivoProtegido: alvo =>
+    `Modifying protected file (${alvo}) is blocked: permissions, hooks, and agent-pool configuration can only be changed by the user.`,
 }
 
 export const textos = { en, pt }

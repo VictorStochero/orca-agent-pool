@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { estadoHooks, instalarHooks, pastasDasContas, removerHooks } from '../src/hooks/comum.ts'
+import { textosComuns } from '../src/textos-comuns.ts'
 import { guardarCasaReal } from './helpers/casa.ts'
 import { cfg, conta } from './helpers/pool.ts'
 
@@ -24,9 +25,16 @@ guardarCasaReal()
 const LAN = '/h/.agents/bin/agent-pool'
 // No Windows o Codex roda o comando pelo PowerShell: o caminho entre aspas precisa do `&`.
 const comando = (ag: string) => `${ag === 'codex' && process.platform === 'win32' ? '& ' : ''}"${LAN}" hook ${ag}`
-const caminho = { claude: ['.claude', 'settings.json'], codex: ['.codex', 'hooks.json'] } as const
+const caminho = {
+  claude: ['.claude', 'settings.json'],
+  codex: ['.codex', 'hooks.json'],
+  antigravity: ['.gemini', 'config', 'hooks.json'],
+  gemini: ['.gemini', 'settings.json'],
+} as const
+const chaveRaiz = (ag: string) => (ag === 'antigravity' ? 'agent-pool' : 'hooks')
+const chaveEvento = (ag: string) => (ag === 'gemini' ? 'BeforeTool' : 'PreToolUse')
 
-function setup(agente: 'claude' | 'codex', conteudo?: string) {
+function setup(agente: 'claude' | 'codex' | 'antigravity' | 'gemini', conteudo?: string) {
   const home = mkdtempSync(join(tmpdir(), 'hooks-'))
   const arq = join(home, ...caminho[agente])
   if (conteudo !== undefined) {
@@ -35,12 +43,12 @@ function setup(agente: 'claude' | 'codex', conteudo?: string) {
   }
   return { home, arq }
 }
-const terceiros = () =>
+const terceiros = (ag = 'claude') =>
   `${JSON.stringify(
     {
       model: 'x',
-      hooks: {
-        PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'bash outro.sh' }] }],
+      [chaveRaiz(ag)]: {
+        [chaveEvento(ag)]: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'bash outro.sh' }] }],
         Stop: [{ hooks: [{ type: 'command', command: 'fim.sh' }] }],
       },
     },
@@ -48,7 +56,7 @@ const terceiros = () =>
     2,
   )}\n`
 
-for (const ag of ['claude', 'codex'] as const) {
+for (const ag of ['claude', 'codex', 'antigravity', 'gemini'] as const) {
   test(`${ag}: primeira instalação registra a ausência original antes de criar hooks`, () => {
     const { home } = setup(ag)
     const [r] = instalarHooks(home, [ag], LAN)
@@ -59,7 +67,7 @@ for (const ag of ['claude', 'codex'] as const) {
   })
 
   test(`${ag}: falha ao criar backup impede a gravação dos hooks`, () => {
-    const original = terceiros()
+    const original = terceiros(ag)
     const { home, arq } = setup(ag, original)
     const dir = join(home, '.agents', 'agent-pool', 'state')
     mkdirSync(dir, { recursive: true })
@@ -69,7 +77,7 @@ for (const ag of ['claude', 'codex'] as const) {
   })
 
   test(`${ag}: hook idêntico sem backup recupera a evidência antes de continuar`, () => {
-    const { home, arq } = setup(ag, terceiros())
+    const { home, arq } = setup(ag, terceiros(ag))
     const [primeiro] = instalarHooks(home, [ag], LAN)
     rmSync(primeiro.backup!)
     const atual = readFileSync(arq, 'utf8')
@@ -83,7 +91,7 @@ for (const ag of ['claude', 'codex'] as const) {
       const { home, arq } = setup(ag, ini)
       const [r] = instalarHooks(home, [ag], LAN)
       assert.equal(r.estado, 'instalado')
-      const g = JSON.parse(readFileSync(arq, 'utf8')).hooks.PreToolUse
+      const g = JSON.parse(readFileSync(arq, 'utf8'))[chaveRaiz(ag)][chaveEvento(ag)]
       assert.equal(g.length, 1)
       assert.equal(g[0].hooks[0].command, comando(ag))
       assert.equal(estadoHooks(home, LAN).find(e => e.agente === ag)?.estado, 'instalado')
@@ -91,11 +99,11 @@ for (const ag of ['claude', 'codex'] as const) {
   })
 
   test(`${ag}: com hooks de terceiros, remover devolve o arquivo byte a byte`, () => {
-    for (const orig of [terceiros(), terceiros().replace(/\n/g, '\r\n'), terceiros().slice(0, -1)]) {
+    for (const orig of [terceiros(ag), terceiros(ag).replace(/\n/g, '\r\n'), terceiros(ag).slice(0, -1)]) {
       const { home, arq } = setup(ag, orig)
       instalarHooks(home, [ag], LAN)
-      const meio = JSON.parse(readFileSync(arq, 'utf8')).hooks
-      assert.equal(meio.PreToolUse.length, 2)
+      const meio = JSON.parse(readFileSync(arq, 'utf8'))[chaveRaiz(ag)]
+      assert.equal(meio[chaveEvento(ag)].length, 2)
       assert.equal(meio.Stop.length, 1)
       assert.equal(removerHooks(home, [ag])[0].estado, 'removido')
       assert.equal(readFileSync(arq, 'utf8'), orig)
@@ -103,7 +111,7 @@ for (const ag of ['claude', 'codex'] as const) {
   })
 
   test(`${ag}: idempotente, backup só na primeira escrita, lançador novo atualiza`, () => {
-    const orig = terceiros()
+    const orig = terceiros(ag)
     const { home, arq } = setup(ag, orig)
     const [a] = instalarHooks(home, [ag], LAN)
     assert.ok(a.backup && readFileSync(a.backup, 'utf8') === orig)
@@ -113,7 +121,7 @@ for (const ag of ['claude', 'codex'] as const) {
     const [c] = instalarHooks(home, [ag], '/outro/agent-pool')
     assert.equal(c.estado, 'instalado')
     assert.equal(c.backup, undefined)
-    assert.equal(JSON.parse(readFileSync(arq, 'utf8')).hooks.PreToolUse.length, 2)
+    assert.equal(JSON.parse(readFileSync(arq, 'utf8'))[chaveRaiz(ag)][chaveEvento(ag)].length, 2)
     assert.equal(removerHooks(home, [ag])[0].estado, 'removido')
     assert.equal(readFileSync(arq, 'utf8'), orig)
     assert.equal(removerHooks(home, [ag])[0].estado, 'ausente')
@@ -122,13 +130,18 @@ for (const ag of ['claude', 'codex'] as const) {
   test(`${ag}: hook de terceiro dentro do nosso grupo sobrevive a reinstalar e a remover`, () => {
     const alheio = { type: 'command', command: 'meu-lint.sh' }
     const velho = { type: 'command', command: `"/velho/agent-pool" hook ${ag}` }
-    const { home, arq } = setup(ag, JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Bash|PowerShell', hooks: [velho, alheio] }] } }))
+    const { home, arq } = setup(
+      ag,
+      JSON.stringify({ [chaveRaiz(ag)]: { [chaveEvento(ag)]: [{ matcher: 'Bash|PowerShell', hooks: [velho, alheio] }] } }),
+    )
     assert.equal(instalarHooks(home, [ag], LAN)[0].estado, 'instalado')
-    const [g] = JSON.parse(readFileSync(arq, 'utf8')).hooks.PreToolUse
+    const [g] = JSON.parse(readFileSync(arq, 'utf8'))[chaveRaiz(ag)][chaveEvento(ag)]
     assert.deepEqual(g.hooks.map((h: { command: string }) => h.command).sort(), [comando(ag), 'meu-lint.sh'].sort())
     assert.equal(instalarHooks(home, [ag], LAN)[0].estado, 'ja')
     assert.equal(removerHooks(home, [ag])[0].estado, 'removido')
-    assert.deepEqual(JSON.parse(readFileSync(arq, 'utf8')).hooks.PreToolUse, [{ matcher: 'Bash|PowerShell', hooks: [alheio] }])
+    assert.deepEqual(JSON.parse(readFileSync(arq, 'utf8'))[chaveRaiz(ag)][chaveEvento(ag)], [
+      { matcher: 'Bash|PowerShell', hooks: [alheio] },
+    ])
   })
 
   test(`${ag}: arquivo ilegível vira estado erro, sem lançar`, () => {
@@ -136,6 +149,15 @@ for (const ag of ['claude', 'codex'] as const) {
     unlinkSync(arq)
     mkdirSync(arq) // ler um diretório dá EISDIR, como o EACCES de um arquivo de outro usuário
     assert.equal(estadoHooks(home, LAN).find(e => e.agente === ag)?.estado, 'erro')
+  })
+
+  test(`${ag}: lista de eventos inválida vira erro sem citar uma chave que o arquivo não tem`, () => {
+    const { home } = setup(ag, JSON.stringify({ [chaveRaiz(ag)]: { [chaveEvento(ag)]: {} } }))
+    const e = estadoHooks(home, LAN).find(x => x.agente === ag)
+    assert.equal(e?.estado, 'erro')
+    assert.equal(e?.erro, 'pretooluse_invalido')
+    for (const idioma of [textosComuns.pt, textosComuns.en])
+      assert.doesNotMatch(idioma.errosHook.pretooluse_invalido, /PreToolUse|BeforeTool/)
   })
 
   test(`${ag}: JSON inválido não é tocado e reporta erro`, () => {
@@ -170,14 +192,36 @@ test('o modo do arquivo do agente é preservado ao instalar e remover', t => {
   assert.equal(statSync(arq).mode & 0o777, 0o600)
 })
 
-test('codex: grupo sem matcher e timeout 15; claude: matcher Bash|PowerShell', () => {
+test('codex: grupo sem matcher e timeout 15; claude: matcher Bash|PowerShell|Edit|Write; antigravity: agent-pool nomeado; gemini: BeforeTool', () => {
   const { home } = setup('claude')
-  instalarHooks(home, ['claude', 'codex'], LAN)
+  instalarHooks(home, ['claude', 'codex', 'antigravity', 'gemini'], LAN)
   const c = JSON.parse(readFileSync(join(home, ...caminho.claude), 'utf8')).hooks.PreToolUse[0]
   const x = JSON.parse(readFileSync(join(home, ...caminho.codex), 'utf8')).hooks.PreToolUse[0]
-  assert.equal(c.matcher, 'Bash|PowerShell')
+  const a = JSON.parse(readFileSync(join(home, ...caminho.antigravity), 'utf8'))['agent-pool'].PreToolUse[0]
+  const g = JSON.parse(readFileSync(join(home, ...caminho.gemini), 'utf8')).hooks.BeforeTool[0]
+  assert.equal(c.matcher, 'Bash|PowerShell|Edit|Write')
   assert.equal(x.matcher, undefined)
   assert.equal(x.hooks[0].timeout, 15)
+  assert.equal(a.matcher, 'run_command|write_file|edit_file')
+  assert.equal(a.hooks[0].timeout, 15)
+  assert.equal(g.matcher, 'run_shell_command|write_file|replace')
+  assert.equal(g.hooks[0].name, 'agent-pool')
+  assert.equal(g.hooks[0].timeout, 15000)
+})
+
+test('antigravity: preserva outros hooks nomeados (ex.: guarda-externos) no mesmo hooks.json', () => {
+  const { home, arq } = setup(
+    'antigravity',
+    JSON.stringify({ 'guarda-externos': { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: 'guarda.sh' }] }] } }),
+  )
+  assert.equal(instalarHooks(home, ['antigravity'], LAN)[0].estado, 'instalado')
+  const dados = JSON.parse(readFileSync(arq, 'utf8'))
+  assert.ok(dados['guarda-externos'])
+  assert.ok(dados['agent-pool'])
+  assert.equal(removerHooks(home, ['antigravity'])[0].estado, 'removido')
+  const depois = JSON.parse(readFileSync(arq, 'utf8'))
+  assert.ok(depois['guarda-externos'])
+  assert.equal(depois['agent-pool'], undefined)
 })
 
 test('codex: instalar, trocar o lançador e remover nunca tocam no config.toml (o próprio Codex pede a confiança)', () => {
@@ -232,19 +276,19 @@ const comLink = (alvo: string, link: string): boolean => {
   }
 }
 
-for (const ag of ['claude', 'codex'] as const) {
+for (const ag of ['claude', 'codex', 'antigravity', 'gemini'] as const) {
   test(`${ag}: arquivo que é link continua link e o alvo recebe o hook`, t => {
     const { home, arq } = setup(ag)
     const alvo = join(home, 'dotfiles', 'alvo.json')
     mkdirSync(dirname(alvo), { recursive: true })
-    writeFileSync(alvo, terceiros())
+    writeFileSync(alvo, terceiros(ag))
     if (!comLink(alvo, arq)) return t.skip('sem permissão de link')
     assert.equal(instalarHooks(home, [ag], LAN)[0].estado, 'instalado')
     assert.ok(lstatSync(arq).isSymbolicLink())
-    assert.equal(JSON.parse(readFileSync(alvo, 'utf8')).hooks.PreToolUse.length, 2)
+    assert.equal(JSON.parse(readFileSync(alvo, 'utf8'))[chaveRaiz(ag)][chaveEvento(ag)].length, 2)
     removerHooks(home, [ag])
     assert.ok(lstatSync(arq).isSymbolicLink())
-    assert.equal(readFileSync(alvo, 'utf8'), terceiros())
+    assert.equal(readFileSync(alvo, 'utf8'), terceiros(ag))
   })
 }
 
@@ -287,7 +331,7 @@ test('claude: settings.json da conta que é link para o principal conta uma vez'
   assert.equal(removerHooks(home, ['claude'], { claude: [conta] }).length, 1)
 })
 
-for (const ag of ['claude', 'codex'] as const) {
+for (const ag of ['claude', 'codex', 'antigravity', 'gemini'] as const) {
   test(`${ag}: remover apaga o arquivo que o próprio Instalar criou, com a marca e a cópia vazia; arquivo que existia volta ao original`, () => {
     const novo = setup(ag)
     const [r] = instalarHooks(novo.home, [ag], LAN)
@@ -309,7 +353,7 @@ for (const ag of ['claude', 'codex'] as const) {
     assert.equal(estadoHooks(home, LAN).find(e => e.agente === ag)?.estado, 'instalado')
     assert.equal(estadoHooks(home, '/outro/agent-pool').find(e => e.agente === ag)?.estado, 'desatualizado')
     const obj = JSON.parse(readFileSync(arq, 'utf8'))
-    obj.hooks.PreToolUse[0].hooks[0].timeout = 10
+    obj[chaveRaiz(ag)][chaveEvento(ag)][0].hooks[0].timeout = 10
     writeFileSync(arq, JSON.stringify(obj))
     assert.equal(estadoHooks(home, LAN).find(e => e.agente === ag)?.estado, 'desatualizado')
     assert.equal(instalarHooks(home, [ag], LAN)[0].estado, 'instalado')

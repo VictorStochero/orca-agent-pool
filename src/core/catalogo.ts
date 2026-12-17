@@ -7,7 +7,7 @@ export type Agente = {
   comandos: string[]
   familia: 'claude' | 'gpt' | 'gemini' | 'outro'
   medidor: 'claude' | 'orca' | null
-  hook: 'claude' | 'codex' | null
+  hook: 'claude' | 'codex' | 'antigravity' | 'gemini' | null
   papeisPadrao: Papel[]
   provado: boolean
   /** Modelo usado quando a conta não define um. */
@@ -47,7 +47,7 @@ export const CATALOGO: readonly Agente[] = [
     comandos: ['agy'],
     familia: 'gemini',
     medidor: 'orca',
-    hook: null,
+    hook: 'antigravity',
     papeisPadrao: TRABALHO,
     provado: true,
     modeloPadrao: 'gemini-3.8-flash-high',
@@ -73,7 +73,16 @@ export const CATALOGO: readonly Agente[] = [
     provado: false,
     perfilGerenciadoDe: 'opencode',
   },
-  { id: 'gemini', idOrca: null, comandos: ['gemini'], familia: 'gemini', medidor: 'orca', hook: null, papeisPadrao: [], provado: false },
+  {
+    id: 'gemini',
+    idOrca: null,
+    comandos: ['gemini'],
+    familia: 'gemini',
+    medidor: 'orca',
+    hook: 'gemini',
+    papeisPadrao: [],
+    provado: false,
+  },
   { id: 'kimi', idOrca: 'kimi', comandos: ['kimi'], familia: 'outro', medidor: 'orca', hook: null, papeisPadrao: [], provado: false },
 ]
 
