@@ -47,10 +47,13 @@ export function comandoDe(entrada: unknown): string | null {
   return null
 }
 
-/** Diretório de execução que a ferramenta informa (Antigravity `args.Cwd`, Gemini `tool_input.directory`); sem ele vale `cwd`. */
+/**
+ * Diretório de execução que a ferramenta informa (Antigravity `args.Cwd`; Gemini CLI `tool_input.dir_path`, ou `directory`
+ * nas versões antigas), relativo a `cwd` quando não absoluto; sem ele vale `cwd`.
+ */
 function cwdDe(entrada: unknown, cwd: string, home: string): string {
   const e = entrada as EntradaHook
-  const d = e?.toolCall?.args?.Cwd ?? e?.tool_input?.directory
+  const d = e?.toolCall?.args?.Cwd ?? e?.tool_input?.dir_path ?? e?.tool_input?.directory
   return typeof d === 'string' && d ? resolve(cwd, expandirHome(d, home)) : cwd
 }
 

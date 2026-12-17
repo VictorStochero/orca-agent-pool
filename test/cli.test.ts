@@ -616,6 +616,20 @@ describe('hook', () => {
       stdin: JSON.stringify({ tool_name: 'run_shell_command', tool_input: { command: 'echo {} > settings.json', directory: home } }),
     })
     assert.deepEqual([foraDaPasta.code, foraDaPasta.out], [0, ''])
+
+    // Gemini CLI atual: `dir_path` relativo à raiz do workspace (ele mesmo recusa pasta fora dela, como ~/.gemini).
+    const projeto = join(home, 'proj')
+    mkdirSync(join(projeto, 'a', 'b'), { recursive: true })
+    const subpasta = (comando: string) =>
+      rodar(home, ['hook', 'gemini'], {
+        cwd: projeto,
+        stdin: JSON.stringify({ tool_name: 'run_shell_command', tool_input: { command: comando, dir_path: 'a/b' } }),
+      })
+    const dirPath = await subpasta('echo {} > ../../../.claude/settings.json')
+    assert.equal(dirPath.code, 0)
+    assert.equal(JSON.parse(dirPath.out).decision, 'deny')
+    const noProjeto = await subpasta('echo {} > ../../settings.json')
+    assert.deepEqual([noProjeto.code, noProjeto.out], [0, ''])
   })
   it('antigravity: permite com decision allow, nega teste fora da fila e escrita em config protegida', async () => {
     const home = novoHome()

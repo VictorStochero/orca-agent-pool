@@ -369,8 +369,9 @@ function primeiroNegado(texto: string, reservaViva: boolean, home?: string, conf
     const t = comando(trecho)
     if (!t.length) continue
     const e = base(t[0])
-    // `cd` ligado por `&&`/`;` vale como cwd dos trechos seguintes (`cd ~/.claude && echo {} > settings.json`).
-    if (home && MUDA_DIRETORIO.test(e) && ['&&', ';', '\n'].includes(separador)) {
+    // `cd` ligado por `&&`/`;`/`||` vale como cwd dos trechos seguintes (`cd ~/.claude || exit; echo {} > settings.json`);
+    // logo após o `||` só roda se o cd falhou, e negar a mais ali é inofensivo.
+    if (home && MUDA_DIRETORIO.test(e) && ['&&', ';', '\n', '||'].includes(separador)) {
       const dir = argumentosNaoFlag(t.slice(1))[0] ?? '~'
       if (dir !== '-') cwd = resolverCaminho(dir, home, cwd)
       continue
