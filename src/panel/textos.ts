@@ -114,7 +114,7 @@ const pt = {
       lancador:
         'O comando agent-pool que os agentes, a skill e os hooks chamam (writer, slot, test, hook). É um script curto que roda o CLI deste plugin com o runtime do Orca.',
       hooks:
-        'Antes de usar shell ou editar configs no Claude Code, Codex e Antigravity (agy), o agente chama agent-pool hook. O hook só lê a chamada, não envia nada pela rede e deixa passar o trabalho normal: recusa teste solto (como php artisan test ou npm test), dizendo o comando pela fila; recusa orca orchestration worker-start sem reserva de vaga; e impede agentes de alterar a própria config do pool ou os arquivos de permissões e hooks. Antes de gravar, guarda uma cópia do arquivo original em ~/.agents/agent-pool/state/backup/. No Codex, o próprio Codex pede para você confiar no hook na primeira vez.',
+        'Antes de usar shell ou editar configs no Claude Code, Codex, Antigravity (agy) e Gemini CLI, o agente chama agent-pool hook. O hook só lê a chamada, não envia nada pela rede e deixa passar o trabalho normal: recusa teste solto (como php artisan test ou npm test), dizendo o comando pela fila; recusa orca orchestration worker-start sem reserva de vaga; e impede agentes de alterar a própria config do pool ou os arquivos de permissões e hooks. Antes de gravar, guarda uma cópia do arquivo original em ~/.agents/agent-pool/state/backup/. No Codex, o próprio Codex pede para você confiar no hook na primeira vez.',
     },
     porque: {
       orca: 'Sem a versão 1.4.248 ou mais nova o plugin não roda. Atualize pelo Orca.',

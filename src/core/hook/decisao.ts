@@ -1,4 +1,4 @@
-import { existsSync, realpathSync } from 'node:fs'
+import { existsSync, realpathSync, statSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { nomeDoExecutavel as base, semAtribuicoes } from '../executavel.ts'
 import { expandirHome, paths } from '../paths.ts'
@@ -43,6 +43,12 @@ const MUTADORES = new Set([
   'ren',
   'rename-item',
 ])
+const MOVE = new Set(['mv', 'move-item', 'mi', 'ren', 'rename-item'])
+/** Apagam ou movem o alvo: apontar para a pasta-mãe de um arquivo protegido também some com ele. */
+const REMOVEM = new Set(['rm', 'unlink', 'shred', 'remove-item', 'ri', 'del', 'erase', ...MOVE])
+/** Último argumento (ou `-t`) é o destino; em pasta o arquivo cai dentro dela com o nome da origem. */
+const COPIA = new Set(['cp', 'copy-item', 'cpi', 'install', 'mv', 'move-item', 'mi'])
+const MUDA_DIRETORIO = /^(?:cd|chdir|pushd|set-location|sl)$/
 const INTERPRETADORES = /^(?:python[\d.]*|py|node|bun|deno|ruby|php|pwsh|powershell)$/
 const ESCRITA_INLINE =
   /\b(?:write|writeFile|writeFileSync|copyFile|copyFileSync|appendFile|appendFileSync|unlink|unlinkSync|rmSync|rename|renameSync|replace|truncate|truncateSync|dump|shutil|file_put_contents|chmod|Set-Content|Out-File|Add-Content|Remove-Item|Move-Item|Copy-Item|Clear-Content)\b|open\s*\([^)]*,\s*['"][wa+]/i
@@ -85,19 +91,25 @@ function alvosProtegidos(home: string, configDirs: string[] = []): Set<string> {
   for (const dir of configDirs) {
     if (!dir) continue
     const d = expandirHome(dir, home)
-    lista.push(join(d, 'settings.json'), join(d, 'settings.local.json'))
+    lista.push(join(d, 'settings.json'), join(d, 'settings.local.json'), join(d, 'hooks.json'), join(d, 'config.toml'))
   }
   return new Set(lista.map(item => normalizarComparacao(realpathSeguro(resolve(item)))))
 }
 
-/** Informa se `caminho` aponta (diretamente ou por symlink) para configuração/hook/lançador protegido. */
-export function ehArquivoProtegido(caminho: string, home: string, configDirs: string[] = [], cwd?: string): boolean {
+/**
+ * Informa se `caminho` aponta (diretamente ou por symlink) para configuração/hook/lançador protegido.
+ * `comPai`: vale também a pasta que contém um protegido (`rm -rf ~/.claude`, `mv ~/.agents x`).
+ */
+export function ehArquivoProtegido(caminho: string, home: string, configDirs: string[] = [], cwd?: string, comPai = false): boolean {
   if (!caminho || !home) return false
   const alvo = resolverCaminho(caminho, home, cwd)
-  if (alvosProtegidos(home, configDirs).has(alvo)) return true
+  const protegidos = alvosProtegidos(home, configDirs)
+  if (protegidos.has(alvo)) return true
+  const raiz = `${alvo.replace(/\/+$/, '')}/`
+  if (comPai && [...protegidos].some(p => p.startsWith(raiz))) return true
   const homeNorm = normalizarComparacao(realpathSeguro(resolve(home))).replace(/\/$/, '')
   const esc = homeNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  return new RegExp(`^${esc}/\\.claude-[^/]+/settings(?:\\.local)?\\.json$`).test(alvo)
+  return new RegExp(`^${esc}/\\.claude-[^/]+(?:/settings(?:\\.local)?\\.json${comPai ? '|' : ''})$`).test(alvo)
 }
 
 /** Valida edição direta de arquivo (Edit, Write, write_file, edit_file, apply_patch). */
@@ -153,13 +165,27 @@ function argumentosNaoFlag(args: string[]): string[] {
   return args.filter(a => a && !a.startsWith('-'))
 }
 
-function destinoCopia(args: string[]): string[] {
+function origensEDestino(args: string[]): { origens: string[]; destino?: string } {
+  const origens: string[] = []
+  let destino: string | undefined
   for (let i = 0; i < args.length; i++) {
-    if ((args[i] === '-t' || args[i] === '--target-directory' || /^-destination$/i.test(args[i])) && args[i + 1]) return [args[i + 1]]
-    if (args[i].startsWith('--target-directory=')) return [args[i].slice('--target-directory='.length)]
+    const a = args[i]
+    if ((a === '-t' || a === '--target-directory' || /^-destination$/i.test(a)) && args[i + 1]) destino = args[++i]
+    else if (a.startsWith('--target-directory=')) destino = a.slice('--target-directory='.length)
+    else if (a && !a.startsWith('-')) origens.push(a)
   }
-  const pos = argumentosNaoFlag(args)
-  return pos.length >= 2 ? [pos[pos.length - 1]] : pos
+  if (destino === undefined && origens.length >= 2) destino = origens.pop()
+  return { origens, destino }
+}
+
+/** Arquivos que a cópia/movimento grava: o próprio destino, ou `destino/<nome da origem>` quando o destino é pasta. */
+function alvosDaCopia(origens: string[], destino: string, home: string, cwd?: string): string[] {
+  let pasta = /[/\\]$/.test(destino)
+  try {
+    pasta ||= statSync(resolverCaminho(destino, home, cwd)).isDirectory()
+  } catch {}
+  if (!pasta) return [destino]
+  return origens.map(o => `${destino.replace(/[/\\]+$/, '')}/${o.split(/[/\\]/).filter(Boolean).pop() ?? ''}`)
 }
 
 function candidatosInline(trecho: string): string[] {
@@ -169,16 +195,19 @@ function candidatosInline(trecho: string): string[] {
   return [...achados, ...relativos, ...(citaHome ? relativos.map(r => `~/${r}`) : [])]
 }
 
+// shortcut: o hook lê só o texto do comando; variável de shell (`f=~/.claude/x; > $f`), glob (`rm ~/.claude/*`), script em arquivo e
+// interpretador sem `-c`/`-e` escapam, então a trava é best-effort contra descuido, não fronteira; trocar por um parser de shell real se virar fronteira.
 function escreveEmArquivoProtegido(trecho: string, t: string[], e: string, home: string, configDirs: string[], cwd?: string): boolean {
-  if (alvosRedirecionamento(trecho).some(a => ehArquivoProtegido(a, home, configDirs, cwd))) return true
+  const protegido = (a: string, comPai = false) => ehArquivoProtegido(a, home, configDirs, cwd, comPai)
+  if (alvosRedirecionamento(trecho).some(a => protegido(a))) return true
   const args = t.slice(1)
+  const { origens, destino } = origensEDestino(args)
   if (MUTADORES.has(e)) {
     const alvos = e === 'dd' ? args.filter(a => a.startsWith('of=')).map(a => a.slice(3)) : argumentosNaoFlag(args)
-    if (alvos.some(a => ehArquivoProtegido(a, home, configDirs, cwd))) return true
+    if (alvos.some(a => protegido(a))) return true
+    if (REMOVEM.has(e) && (MOVE.has(e) ? origens : alvos).some(a => protegido(a, true))) return true
   }
-  if (e === 'cp' || e === 'copy-item' || e === 'cpi') {
-    if (destinoCopia(args).some(a => ehArquivoProtegido(a, home, configDirs, cwd))) return true
-  }
+  if (COPIA.has(e) && destino !== undefined && alvosDaCopia(origens, destino, home, cwd).some(a => protegido(a))) return true
   if ((e === 'sed' || e === 'perl') && args.some(a => /^-[^-]*i/.test(a) || a.startsWith('--in-place'))) {
     if (argumentosNaoFlag(args).some(a => ehArquivoProtegido(a, home, configDirs, cwd))) return true
   }
@@ -324,9 +353,10 @@ function reserva(texto: string): boolean {
   })
 }
 
-function primeiroNegado(texto: string, reservaViva: boolean, home?: string, configDirs: string[] = [], cwd?: string): Negado | null {
+function primeiroNegado(texto: string, reservaViva: boolean, home?: string, configDirs: string[] = [], cwdInicial?: string): Negado | null {
   let encadeada = false
   let anterior = ''
+  let cwd = cwdInicial
   for (const { texto: trecho, separador } of trechos(texto)) {
     if (anterior !== '&&') encadeada = false
     const temReserva = reservaViva || encadeada
@@ -339,6 +369,12 @@ function primeiroNegado(texto: string, reservaViva: boolean, home?: string, conf
     const t = comando(trecho)
     if (!t.length) continue
     const e = base(t[0])
+    // `cd` ligado por `&&`/`;` vale como cwd dos trechos seguintes (`cd ~/.claude && echo {} > settings.json`).
+    if (home && MUDA_DIRETORIO.test(e) && ['&&', ';', '\n'].includes(separador)) {
+      const dir = argumentosNaoFlag(t.slice(1))[0] ?? '~'
+      if (dir !== '-') cwd = resolverCaminho(dir, home, cwd)
+      continue
+    }
     if (e === 'agent-pool' && t[1] === 'config' && t[2] === 'set') return { trecho: semPontas(trecho), motivo: 'config' }
     if (home && escreveEmArquivoProtegido(trecho, t, e, home, configDirs, cwd)) return { trecho: semPontas(trecho), motivo: 'arquivo' }
     if (e === 'agent-pool' && t[1] === 'test') continue

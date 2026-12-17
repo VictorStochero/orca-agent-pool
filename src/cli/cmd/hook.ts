@@ -1,6 +1,8 @@
+import { resolve } from 'node:path'
 import { carregar } from '../../core/config.ts'
 import { decidir, decidirArquivo } from '../../core/hook/decisao.ts'
 import { caminhoLancador } from '../../core/lancador.ts'
+import { expandirHome } from '../../core/paths.ts'
 import { temReservaViva } from '../../core/pool/vagas.ts'
 import { type Ctx, caminhos, Uso } from '../ctx.ts'
 import { textosPara } from '../textos.ts'
@@ -43,6 +45,13 @@ export function comandoDe(entrada: unknown): string | null {
     return v.length >= 3 && /^-(l?c|command)$/i.test(v[1]) ? v[2] : v.join(' ')
   }
   return null
+}
+
+/** Diretório de execução que a ferramenta informa (Antigravity `args.Cwd`, Gemini `tool_input.directory`); sem ele vale `cwd`. */
+function cwdDe(entrada: unknown, cwd: string, home: string): string {
+  const e = entrada as EntradaHook
+  const d = e?.toolCall?.args?.Cwd ?? e?.tool_input?.directory
+  return typeof d === 'string' && d ? resolve(cwd, expandirHome(d, home)) : cwd
 }
 
 /** Caminhos tocados por ferramentas de edição de arquivo (Claude Edit/Write, Antigravity write_file/edit_file, Codex apply_patch). */
@@ -109,7 +118,13 @@ export async function hook(ctx: Ctx, args: string[]): Promise<number> {
 
   const comando = comandoDe(entrada)
   if (comando !== null) {
-    const d = decidir({ comando, reservaViva: temReservaViva(p, ctx.agora()), home: ctx.home, configDirs, cwd: ctx.cwd })
+    const d = decidir({
+      comando,
+      reservaViva: temReservaViva(p, ctx.agora()),
+      home: ctx.home,
+      configDirs,
+      cwd: cwdDe(entrada, ctx.cwd, ctx.home),
+    })
     if (!d.permitir) {
       // O lançador não está no PATH dos agentes: a sugestão usa o caminho absoluto.
       const lancador = caminhoLancador(p.bin).replace(/\\/g, '/')

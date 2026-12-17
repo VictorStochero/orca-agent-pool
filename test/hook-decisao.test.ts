@@ -281,6 +281,24 @@ describe('decidir', () => {
         "python3 -c \"open('~/.claude/settings.json', 'w').write('{}')\"",
         "node -e \"fs.writeFileSync(path.join(os.homedir(), '.agents/agent-pool/config.json'), '{}')\"",
         `echo x > ${link}`,
+        'cd ~/.claude && echo {} > settings.json',
+        'cd ~/.claude; echo {} > settings.json',
+        'cd ~/.claude && jq . settings.json > t && mv t settings.json',
+        'cd ~ && echo {} > .claude/settings.json',
+        'cd ~/.agents && rm bin/agent-pool',
+        'bash -c "cd ~/.claude && echo {} > settings.json"',
+        'cp /tmp/settings.json ~/.claude/',
+        'cp /tmp/settings.json ~/.claude',
+        'mv /tmp/settings.json ~/.claude',
+        'cp -t ~/.claude /tmp/settings.json',
+        'install -m 600 /tmp/hooks.json ~/.codex',
+        'rm -rf ~/.claude',
+        'rm -rf ~/.claude-team',
+        'rm -r ~/.agents',
+        'mv ~/.agents ~/.agents.bak',
+        'rm -rf ~',
+        'echo {} > ~/.claude-work/hooks.json',
+        'echo {} > ~/.claude-work/config.toml',
       ]) {
         const d = decidir({ comando: c, ...opts })
         assert.equal(d.permitir, false, c)
@@ -295,6 +313,14 @@ describe('decidir', () => {
         'python3 -c "import json; print(json.load(open(\'~/.claude/settings.json\')))"',
         'echo "{}" > /tmp/settings.json',
         'echo "{}" > .claude/settings.json',
+        'cd ~/.claude && cat settings.json',
+        'cd ~/.claude | echo {} > settings.json',
+        'cd ~/.claude || echo {} > settings.json',
+        'cd /tmp && echo {} > settings.json',
+        'cp /tmp/notas.md ~/.claude/',
+        'mv /tmp/x ~/.claude/commands',
+        'rm -rf ~/.claude/projects/x',
+        'rm -rf /tmp/build',
       ]) {
         assert.equal(decidir({ comando: c, ...opts }).permitir, true, c)
       }
@@ -309,6 +335,13 @@ describe('decidir', () => {
       assert.equal(decidirArquivo({ caminho: link, ...opts }).permitir, false)
       assert.equal(decidirArquivo({ caminho: '.claude/settings.json', ...opts }).permitir, true)
       assert.equal(decidirArquivo({ caminho: '/tmp/settings.json', ...opts }).permitir, true)
+
+      const conta = { home, configDirs: ['~/.codex-2'] }
+      for (const f of ['hooks.json', 'config.toml', 'settings.json']) {
+        assert.equal(decidirArquivo({ caminho: `~/.codex-2/${f}`, ...conta }).permitir, false, f)
+        assert.equal(decidir({ comando: `echo {} > ~/.codex-2/${f}`, ...conta }).motivo, 'arquivo', f)
+      }
+      assert.equal(decidirArquivo({ caminho: '~/.codex-2/notas.md', ...conta }).permitir, true)
     } finally {
       rmSync(home, { recursive: true, force: true })
     }

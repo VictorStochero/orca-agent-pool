@@ -603,6 +603,19 @@ describe('hook', () => {
     })
     assert.equal(edit.code, 0)
     assert.equal(JSON.parse(edit.out).decision, 'deny')
+
+    const emPasta = await rodar(home, ['hook', 'gemini'], {
+      stdin: JSON.stringify({
+        tool_name: 'run_shell_command',
+        tool_input: { command: 'echo {} > settings.json', directory: join(home, '.gemini') },
+      }),
+    })
+    assert.equal(emPasta.code, 0)
+    assert.equal(JSON.parse(emPasta.out).decision, 'deny')
+    const foraDaPasta = await rodar(home, ['hook', 'gemini'], {
+      stdin: JSON.stringify({ tool_name: 'run_shell_command', tool_input: { command: 'echo {} > settings.json', directory: home } }),
+    })
+    assert.deepEqual([foraDaPasta.code, foraDaPasta.out], [0, ''])
   })
   it('antigravity: permite com decision allow, nega teste fora da fila e escrita em config protegida', async () => {
     const home = novoHome()
@@ -622,6 +635,14 @@ describe('hook', () => {
     })
     assert.equal(edit.code, 0)
     assert.equal(JSON.parse(edit.out).decision, 'deny')
+
+    const emPasta = await rodar(home, ['hook', 'antigravity'], {
+      stdin: JSON.stringify({
+        toolCall: { name: 'run_command', args: { CommandLine: 'echo {} > settings.json', Cwd: join(home, '.claude') } },
+      }),
+    })
+    assert.equal(emPasta.code, 0)
+    assert.equal(JSON.parse(emPasta.out).decision, 'deny')
   })
   it('claude e codex bloqueiam Edit/Write/apply_patch em arquivos protegidos e config set', async () => {
     const home = novoHome()

@@ -536,7 +536,7 @@ test('Desinstalar recusado mostra o erro traduzido e não sai da tela', async ()
   await abrir(view, 'instalacao')
   await view.press({ type: 'Button', text: 'Desinstalar tudo' })
   await view.press({ type: 'Button', text: 'Confirmar: remover tudo' })
-  assert.ok(view.find({ text: /Não foi possível alterar o hook: \/h\/\.claude: "hooks\.PreToolUse" inválido/ }))
+  assert.ok(view.find({ text: /Não foi possível alterar o hook: \/h\/\.claude: lista de hooks do evento inválida/ }))
   assert.ok(view.find({ type: 'Button', text: 'Desinstalar tudo' }))
 })
 

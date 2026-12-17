@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { estadoHooks, instalarHooks, pastasDasContas, removerHooks } from '../src/hooks/comum.ts'
+import { textosComuns } from '../src/textos-comuns.ts'
 import { guardarCasaReal } from './helpers/casa.ts'
 import { cfg, conta } from './helpers/pool.ts'
 
@@ -148,6 +149,15 @@ for (const ag of ['claude', 'codex', 'antigravity', 'gemini'] as const) {
     unlinkSync(arq)
     mkdirSync(arq) // ler um diretório dá EISDIR, como o EACCES de um arquivo de outro usuário
     assert.equal(estadoHooks(home, LAN).find(e => e.agente === ag)?.estado, 'erro')
+  })
+
+  test(`${ag}: lista de eventos inválida vira erro sem citar uma chave que o arquivo não tem`, () => {
+    const { home } = setup(ag, JSON.stringify({ [chaveRaiz(ag)]: { [chaveEvento(ag)]: {} } }))
+    const e = estadoHooks(home, LAN).find(x => x.agente === ag)
+    assert.equal(e?.estado, 'erro')
+    assert.equal(e?.erro, 'pretooluse_invalido')
+    for (const idioma of [textosComuns.pt, textosComuns.en])
+      assert.doesNotMatch(idioma.errosHook.pretooluse_invalido, /PreToolUse|BeforeTool/)
   })
 
   test(`${ag}: JSON inválido não é tocado e reporta erro`, () => {
