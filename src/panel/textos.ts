@@ -114,7 +114,7 @@ const pt = {
       lancador:
         'O comando agent-pool que os agentes, a skill e os hooks chamam (writer, slot, test, hook). É um script curto que roda o CLI deste plugin com o runtime do Orca.',
       hooks:
-        'Antes de cada comando de shell do Claude Code (Bash e PowerShell) e do Codex, o agente chama agent-pool hook. O hook só lê o comando, não envia nada pela rede e deixa passar todo o resto: recusa um teste solto (como php artisan test ou npm test), dizendo ao agente o comando pela fila, e recusa orca orchestration worker-start sem reserva de vaga. Antes de gravar, guarda uma cópia do arquivo original em ~/.agents/agent-pool/state/backup/. No Codex, o próprio Codex pede para você confiar no hook na primeira vez.',
+        'Antes de usar shell ou editar configs no Claude Code, Codex e Antigravity (agy), o agente chama agent-pool hook. O hook só lê a chamada, não envia nada pela rede e deixa passar o trabalho normal: recusa teste solto (como php artisan test ou npm test), dizendo o comando pela fila; recusa orca orchestration worker-start sem reserva de vaga; e impede agentes de alterar a própria config do pool ou os arquivos de permissões e hooks. Antes de gravar, guarda uma cópia do arquivo original em ~/.agents/agent-pool/state/backup/. No Codex, o próprio Codex pede para você confiar no hook na primeira vez.',
     },
     porque: {
       orca: 'Sem a versão 1.4.248 ou mais nova o plugin não roda. Atualize pelo Orca.',
@@ -391,7 +391,7 @@ const pt = {
   imposicao: {
     titulo: 'Hooks',
     descricao:
-      'Os hooks fazem os agentes usar a fila de testes e reservar vaga antes do worker-start. São obrigatórios: remover um trava o painel em Requisitos até ele ser instalado de novo.',
+      'Os hooks fazem os agentes usar a fila de testes, reservar vaga antes do worker-start e não alterar configurações do pool nem permissões. São obrigatórios: remover um trava o painel em Requisitos até ele ser instalado de novo.',
     estados: { instalado: 'Instalado', ausente: 'Ausente', desatualizado: 'Desatualizado', erro: 'Erro' },
     remover: 'Remover hook',
     reinstalar: 'Reinstalar',
@@ -465,7 +465,7 @@ const en: typeof pt = {
       lancador:
         "The agent-pool command that agents, the skill and the hooks call (writer, slot, test, hook). It is a short script that runs this plugin's CLI with Orca's runtime.",
       hooks:
-        'Before every shell command of Claude Code (Bash and PowerShell) and Codex, the agent calls agent-pool hook. The hook only reads the command, sends nothing over the network and lets everything else through: it refuses a bare test (such as php artisan test or npm test), telling the agent the queued command, and refuses orca orchestration worker-start without a slot reservation. Before writing, it keeps a copy of the original file in ~/.agents/agent-pool/state/backup/. In Codex, Codex itself asks you to trust the hook the first time.',
+        'Before shell commands or config edits in Claude Code, Codex and Antigravity (agy), the agent calls agent-pool hook. The hook only reads the call, sends nothing over the network and lets normal work through: it refuses a bare test (such as php artisan test or npm test), telling the agent the queued command; refuses orca orchestration worker-start without a slot reservation; and prevents agents from altering pool configuration or permission/hook files. Before writing, it keeps a copy of the original file in ~/.agents/agent-pool/state/backup/. In Codex, Codex itself asks you to trust the hook the first time.',
     },
     porque: {
       orca: 'Without version 1.4.248 or newer the plugin does not run. Update Orca.',
@@ -738,7 +738,7 @@ const en: typeof pt = {
   imposicao: {
     titulo: 'Hooks',
     descricao:
-      'Hooks make agents use the test queue and reserve a slot before worker-start. They are required: removing one locks the panel on Requirements until it is installed again.',
+      'Hooks make agents use the test queue, reserve a slot before worker-start and not alter pool configuration or permissions. They are required: removing one locks the panel on Requirements until it is installed again.',
     estados: { instalado: 'Installed', ausente: 'Not installed', desatualizado: 'Outdated', erro: 'Error' },
     remover: 'Remove hook',
     reinstalar: 'Reinstall',

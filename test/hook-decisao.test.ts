@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, it } from 'node:test'
-import { decidir } from '../src/core/hook/decisao.ts'
+import { decidir, decidirArquivo } from '../src/core/hook/decisao.ts'
 
 const nega = (comando: string) => decidir({ comando }).permitir === false
 const livres = (...cs: string[]) => {
@@ -231,5 +234,82 @@ describe('decidir', () => {
       "bash <<'EOF'\nnpm test\nEOF",
       "cat > a <<'EOF'\nx\nEOF\nnpm test",
     )
+  })
+  it('nega agent-pool config set e libera config get', () => {
+    for (const c of [
+      'agent-pool config set pool.teto=0',
+      '~/.agents/bin/agent-pool config set fila.vagas=9',
+      'agent-pool.cmd config set conta.a.ativo=sim',
+      'bash -c "~/.agents/bin/agent-pool config set pool.ram_min=0"',
+      'out=$(~/.agents/bin/agent-pool config set pool.teto=0)',
+    ]) {
+      const d = decidir({ comando: c })
+      assert.equal(d.permitir, false, c)
+      assert.equal(d.motivo, 'config', c)
+    }
+    livres('agent-pool config get', '~/.agents/bin/agent-pool config get pool.contas', 'git commit -m "agent-pool config set"')
+  })
+  it('nega escrita em arquivos protegidos da casa e libera leitura ou arquivos de projeto', () => {
+    const home = mkdtempSync(join(tmpdir(), 'decisao-'))
+    try {
+      mkdirSync(join(home, '.claude'), { recursive: true })
+      mkdirSync(join(home, '.claude-team'), { recursive: true })
+      mkdirSync(join(home, '.agents', 'agent-pool'), { recursive: true })
+      mkdirSync(join(home, '.agents', 'bin'), { recursive: true })
+      mkdirSync(join(home, '.codex'), { recursive: true })
+      mkdirSync(join(home, '.gemini', 'config'), { recursive: true })
+      mkdirSync(join(home, 'repo', '.claude'), { recursive: true })
+      const real = join(home, '.claude', 'settings.json')
+      writeFileSync(real, '{}')
+      const link = join(home, 'atalho-settings.json')
+      try {
+        symlinkSync(real, link)
+      } catch {}
+
+      const opts = { home, configDirs: ['~/.claude-work'], cwd: join(home, 'repo') }
+      for (const c of [
+        'echo "{}" > ~/.claude/settings.json',
+        'cat x >> ~/.claude/settings.local.json',
+        'jq ".permissions.ask=[]" ~/.claude/settings.json | tee ~/.claude/settings.json',
+        'echo "{}" > ~/.claude-team/settings.json',
+        'echo "{}" > ~/.claude-work/settings.json',
+        'echo "{}" > ~/.agents/agent-pool/config.json',
+        'rm ~/.agents/bin/agent-pool',
+        'mv /tmp/x ~/.codex/hooks.json',
+        'cp /tmp/x ~/.codex/config.toml',
+        'sed -i "s/a/b/" ~/.gemini/config/hooks.json',
+        "python3 -c \"open('~/.claude/settings.json', 'w').write('{}')\"",
+        "node -e \"fs.writeFileSync(path.join(os.homedir(), '.agents/agent-pool/config.json'), '{}')\"",
+        `echo x > ${link}`,
+      ]) {
+        const d = decidir({ comando: c, ...opts })
+        assert.equal(d.permitir, false, c)
+        assert.equal(d.motivo, 'arquivo', c)
+      }
+
+      for (const c of [
+        'cat ~/.claude/settings.json',
+        'grep ask ~/.claude/settings.json',
+        'jq .pool ~/.agents/agent-pool/config.json',
+        'cp ~/.claude/settings.json /tmp/bak.json',
+        'python3 -c "import json; print(json.load(open(\'~/.claude/settings.json\')))"',
+        'echo "{}" > /tmp/settings.json',
+        'echo "{}" > .claude/settings.json',
+      ]) {
+        assert.equal(decidir({ comando: c, ...opts }).permitir, true, c)
+      }
+
+      assert.equal(decidirArquivo({ caminho: '~/.claude/settings.json', ...opts }).permitir, false)
+      assert.equal(decidirArquivo({ caminho: '~/.claude-team/settings.local.json', ...opts }).permitir, false)
+      assert.equal(decidirArquivo({ caminho: '~/.claude-work/settings.json', ...opts }).permitir, false)
+      assert.equal(decidirArquivo({ caminho: '~/.agents/agent-pool/config.json', ...opts }).permitir, false)
+      assert.equal(decidirArquivo({ caminho: '~/.codex/config.toml', ...opts }).permitir, false)
+      assert.equal(decidirArquivo({ caminho: '~/.gemini/config/hooks.json', ...opts }).permitir, false)
+      assert.equal(decidirArquivo({ caminho: link, ...opts }).permitir, false)
+      assert.equal(decidirArquivo({ caminho: '.claude/settings.json', ...opts }).permitir, true)
+      assert.equal(decidirArquivo({ caminho: '/tmp/settings.json', ...opts }).permitir, true)
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
   })
 })

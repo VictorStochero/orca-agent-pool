@@ -1,10 +1,21 @@
-import { decidir } from '../../core/hook/decisao.ts'
+import { carregar } from '../../core/config.ts'
+import { decidir, decidirArquivo } from '../../core/hook/decisao.ts'
 import { caminhoLancador } from '../../core/lancador.ts'
 import { temReservaViva } from '../../core/pool/vagas.ts'
 import { type Ctx, caminhos, Uso } from '../ctx.ts'
 import { textosPara } from '../textos.ts'
 
-type EntradaHook = { tool_name?: string; tool_input?: Record<string, unknown>; command?: unknown; cmd?: unknown } | null | undefined
+type EntradaHook =
+  | {
+      tool_name?: string
+      tool_input?: Record<string, unknown>
+      command?: unknown
+      cmd?: unknown
+      input?: unknown
+      toolCall?: { id?: string; name?: string; args?: Record<string, unknown> }
+    }
+  | null
+  | undefined
 
 const valorDoComando = (e: EntradaHook) => e?.tool_input?.command ?? e?.tool_input?.cmd ?? e?.command ?? e?.cmd
 
@@ -16,9 +27,13 @@ function ehPowerShell(e: EntradaHook): boolean {
   return /^(?:powershell|pwsh)(?:\.exe)?$/i.test(programa ?? '')
 }
 
-/** Comando do JSON do hook: string, ou lista do Codex (`["bash","-lc","…"]` → o último; senão junta). */
+/** Comando do JSON do hook: string, lista do Codex (`["bash","-lc","…"]`), ou `toolCall` do Antigravity. */
 export function comandoDe(entrada: unknown): string | null {
   const e = entrada as EntradaHook
+  if (e?.toolCall?.name === 'run_command') {
+    const cmd = e.toolCall.args?.CommandLine
+    return typeof cmd === 'string' ? cmd : null
+  }
   if (e?.tool_name && !/^(?:functions\.)?(?:Bash|PowerShell|exec_command|shell|shell_command)$/i.test(e.tool_name)) return null
   const v = valorDoComando(e)
   if (typeof v === 'string') return v
@@ -28,34 +43,87 @@ export function comandoDe(entrada: unknown): string | null {
   return null
 }
 
-/** agent-pool hook <claude|codex>: lê o JSON do PreToolUse e responde no formato do agente. JSON ilegível libera. */
-export async function hook(ctx: Ctx, args: string[]): Promise<number> {
-  const t = textosPara(ctx.env)
-  const agente = args[0]
-  if (agente !== 'claude' && agente !== 'codex') throw new Uso(`${t.uso}: agent-pool hook <claude|codex>`)
-  let comando: string | null = null
-  let powershell = false
-  try {
-    const entrada: EntradaHook = JSON.parse(await ctx.stdin())
-    comando = comandoDe(entrada)
-    powershell = ehPowerShell(entrada)
-  } catch {}
-  if (comando === null) return 0
-  const p = caminhos(ctx)
-  const d = decidir({ comando, reservaViva: temReservaViva(p, ctx.agora()) })
-  if (d.permitir) return 0
-  // O lançador não está no PATH dos agentes: a sugestão usa o caminho absoluto.
-  const lancador = caminhoLancador(p.bin).replace(/\\/g, '/')
-  // O Codex no Windows roda os comandos pelo PowerShell, mesmo quando a entrada não deixa ver.
-  const prefixo = powershell || (agente === 'codex' && process.platform === 'win32') ? '& ' : ''
-  const mensagem = d.motivo === 'reserva' ? t.hookSemReserva(lancador, prefixo) : t.hookNegado(lancador, d.trecho ?? comando, prefixo)
+/** Caminhos tocados por ferramentas de edição de arquivo (Claude Edit/Write, Antigravity write_file/edit_file, Codex apply_patch). */
+export function arquivosEditadosDe(entrada: unknown): string[] {
+  const e = entrada as EntradaHook
+  if (!e || typeof e !== 'object') return []
+  if (e.toolCall?.name && /^(?:write_file|edit_file)$/i.test(e.toolCall.name)) {
+    const p = e.toolCall.args?.Path
+    return typeof p === 'string' && p ? [p] : []
+  }
+  if (e.tool_name && /^(?:Edit|Write|NotebookEdit)$/i.test(e.tool_name)) {
+    const p = e.tool_input?.file_path ?? e.tool_input?.notebook_path
+    return typeof p === 'string' && p ? [p] : []
+  }
+  if (e.tool_name && /^(?:functions\.)?apply_patch$/i.test(e.tool_name)) {
+    const patch = e.tool_input?.input ?? e.tool_input?.patch ?? e.input
+    if (typeof patch !== 'string') return []
+    return [...patch.matchAll(/^\*\*\* (?:Update File|Add File|Delete File|Move to):\s*(.+)$/gm)].map(m => m[1].trim()).filter(Boolean)
+  }
+  return []
+}
+
+function responderNegado(ctx: Ctx, agente: 'claude' | 'codex' | 'antigravity', mensagem: string): number {
   if (agente === 'claude') {
     ctx.err(mensagem)
     return 2
+  }
+  if (agente === 'antigravity') {
+    ctx.out(JSON.stringify({ decision: 'deny', reason: mensagem }))
+    return 0
   }
   // Codex trata exit 2 como falha e deixa passar: o veto é o JSON.
   ctx.out(
     JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: mensagem } }),
   )
+  return 0
+}
+
+/** agent-pool hook <claude|codex|antigravity>: lê o JSON do PreToolUse e responde no formato do agente. JSON ilegível libera. */
+export async function hook(ctx: Ctx, args: string[]): Promise<number> {
+  const t = textosPara(ctx.env)
+  const agente = args[0]
+  if (agente !== 'claude' && agente !== 'codex' && agente !== 'antigravity') {
+    throw new Uso(`${t.uso}: agent-pool hook <claude|codex|antigravity>`)
+  }
+  let entrada: EntradaHook = null
+  try {
+    entrada = JSON.parse(await ctx.stdin()) as EntradaHook
+  } catch {
+    return 0
+  }
+  const p = caminhos(ctx)
+  const configDirs: string[] = []
+  if (ctx.env.CLAUDE_CONFIG_DIR) configDirs.push(ctx.env.CLAUDE_CONFIG_DIR)
+  try {
+    for (const ct of carregar(p).pool.contas) if (ct.config) configDirs.push(ct.config)
+  } catch {}
+
+  for (const caminho of arquivosEditadosDe(entrada)) {
+    if (!decidirArquivo({ caminho, home: ctx.home, configDirs, cwd: ctx.cwd }).permitir) {
+      return responderNegado(ctx, agente, t.hookArquivoProtegido(caminho))
+    }
+  }
+
+  const comando = comandoDe(entrada)
+  if (comando !== null) {
+    const d = decidir({ comando, reservaViva: temReservaViva(p, ctx.agora()), home: ctx.home, configDirs, cwd: ctx.cwd })
+    if (!d.permitir) {
+      // O lançador não está no PATH dos agentes: a sugestão usa o caminho absoluto.
+      const lancador = caminhoLancador(p.bin).replace(/\\/g, '/')
+      // O Codex no Windows roda os comandos pelo PowerShell, mesmo quando a entrada não deixa ver.
+      const prefixo = ehPowerShell(entrada) || (agente === 'codex' && process.platform === 'win32') ? '& ' : ''
+      const mensagem =
+        d.motivo === 'reserva'
+          ? t.hookSemReserva(lancador, prefixo)
+          : d.motivo === 'config'
+            ? t.hookConfigNegada
+            : d.motivo === 'arquivo'
+              ? t.hookArquivoProtegido(d.trecho ?? comando)
+              : t.hookNegado(lancador, d.trecho ?? comando, prefixo)
+      return responderNegado(ctx, agente, mensagem)
+    }
+  }
+  if (agente === 'antigravity') ctx.out(JSON.stringify({ decision: 'allow' }))
   return 0
 }

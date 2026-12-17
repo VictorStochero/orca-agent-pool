@@ -331,6 +331,7 @@ test('hooks: estado, remover (arquivo volta ao original) e reinstalar; agente de
   assert.deepEqual(await w.request('hooks.estado'), [
     { agente: 'claude', estado: 'ausente', arquivos: [join('~', '.claude', 'settings.json')] },
     { agente: 'codex', estado: 'ausente', arquivos: [join('~', '.codex', 'hooks.json')] },
+    { agente: 'antigravity', estado: 'ausente', arquivos: [join('~', '.gemini', 'config', 'hooks.json')] },
   ])
   const depois = await w.request('hooks.reinstalar', { agente: 'claude' })
   assert.equal(depois[0].estado, 'instalado')
@@ -395,7 +396,7 @@ test('remover hook volta a travar os requisitos; instalar pelos requisitos põe 
   assert.deepEqual(hooks.arquivos, [join('~', '.claude', 'settings.json')])
   await w.request('requisitos.instalar', { id: 'hooks' })
   const estado = Object.fromEntries((await w.request('hooks.estado')).map(h => [h.agente, h.estado]))
-  assert.deepEqual(estado, { claude: 'instalado', codex: 'instalado' })
+  assert.deepEqual(estado, { claude: 'instalado', codex: 'instalado', antigravity: 'ausente' })
   await w.deactivate()
 })
 
