@@ -182,7 +182,10 @@ describe('rodarNaFila com comando explícito', () => {
     })
     assert.equal(cod, 0)
     assert.deepEqual(JSON.parse(readFileSync(saida, 'utf8')), ['artisan', '--parallel', '--processes=4'])
-    assert.deepEqual(eventos, [{ codigo: 'processos_ajustados', de: '--processes=8', para: '--processes=4' }])
+    assert.deepEqual(
+      eventos.filter(e => e.codigo !== 'tempos'),
+      [{ codigo: 'processos_ajustados', de: '--processes=8', para: '--processes=4' }],
+    )
   })
 
   it('pedido menor que o teto roda como veio, sem aviso', async () => {
@@ -197,7 +200,10 @@ describe('rodarNaFila com comando explícito', () => {
       avisar: e => eventos.push(e),
     })
     assert.deepEqual(JSON.parse(readFileSync(saida, 'utf8')), ['artisan', '--parallel', '--processes=2'])
-    assert.deepEqual(eventos, [])
+    assert.deepEqual(
+      eventos.filter(e => e.codigo !== 'tempos'),
+      [],
+    )
   })
 
   it('com limpar_bancos o Laravel paralelo leva --drop-databases; sem, não', async () => {

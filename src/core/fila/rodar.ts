@@ -7,6 +7,7 @@ import { ramLivreGb } from '../pool/memoria.ts'
 import type { ConfigFila, OrcaCli } from '../tipos.ts'
 import { anotar, esperar, type InfoTrava, publicar, removerMelhorEsforco, vivoPadrao } from '../trava.ts'
 import { detectarExecutor, type Executor } from './executores.ts'
+import { registrarMedida } from './historico.ts'
 import { contarListagem, planoDeListagem } from './listagem.ts'
 import { aquecerOrfaos } from './orfao.ts'
 import { comLimpezaDeBancos, limitarProcessos } from './processos.ts'
@@ -30,6 +31,7 @@ export type EventoFila =
   | { codigo: 'sem_stack' }
   | { codigo: 'falha_inicio'; comando: string; erro: string }
   | { codigo: 'processos_ajustados'; de: string | null; para: string }
+  | { codigo: 'tempos'; esperaS: number; execucaoS: number }
 
 export type OpcoesRodar = {
   avisar?: (e: EventoFila) => void
@@ -132,7 +134,26 @@ export async function rodarNaFila(o: OpcoesRodar): Promise<number> {
   process.on('SIGINT', aoSinal)
   process.on('SIGTERM', aoSinal)
 
-  const limite = agora() + config.esperaMaxS * 1000
+  const inicio = agora()
+  const limite = inicio + config.esperaMaxS * 1000
+  let lancadoEm: number | null = null
+  /** Registra e avisa espera e execução; devolve o próprio código. */
+  const medir = (codigo: number): number => {
+    const fim = agora()
+    const segundos = (ms: number) => Math.round(ms / 100) / 10
+    const tempos = { esperaS: segundos((lancadoEm ?? fim) - inicio), execucaoS: segundos(fim - (lancadoEm ?? fim)) }
+    registrarMedida(p, {
+      inicio: new Date(inicio).toISOString(),
+      ...tempos,
+      codigo,
+      projeto,
+      processos: atual.processos,
+      vagas: vagasDe(atual),
+      teto: atual.teto,
+    })
+    avisar({ codigo: 'tempos', ...tempos })
+    return codigo
+  }
   const lerRam = o.ramLivre ?? (o.orca ? () => ramLivreGb(o.orca!) : async () => null)
   let leitura: { em: number; livre: number | null } | null = null
   /** Bloqueio por RAM (null = livre para seguir): a livre, descontado o mínimo de cada teste iniciado há menos de 60 s, precisa cobrir o mínimo. */
@@ -190,13 +211,14 @@ export async function rodarNaFila(o: OpcoesRodar): Promise<number> {
     vagaFila = await pegar(base, () => vagasDe(atual), chave)
     if (vagaFila !== null) vagaTeto = await pegar(baseTeto, () => atual.teto, TETO, true)
     if (vagaFila === null || vagaTeto === null) {
-      if (sinal) return 128 + (constants.signals[sinal] ?? 0)
+      if (sinal) return medir(128 + (constants.signals[sinal] ?? 0))
       avisar({ codigo: 'ocupada', fila: vagaFila === null ? chave : TETO })
-      return 75
+      return medir(75)
     }
 
     const { comando: lancado, ajustes } = ajustado()
     for (const a of ajustes) avisar({ codigo: 'processos_ajustados', ...a })
+    lancadoEm = agora()
     const code = await new Promise<number>(resolve => {
       filho = lancar(lancado, o.dir, { CI: '1', ...envTeste }, ['inherit', 'pipe', 'pipe'])
       const dirs = [join(base, String(vagaFila)), join(baseTeto, String(vagaTeto))]
@@ -309,7 +331,7 @@ export async function rodarNaFila(o: OpcoesRodar): Promise<number> {
       })
     })
 
-    return code
+    return medir(code)
   } finally {
     for (const l of limpezas) l()
     listando?.kill()

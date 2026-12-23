@@ -81,6 +81,8 @@ códigos: 0 ok, 2 uso inválido, 75 sem vaga ou espera esgotada`,
           : `\`${ev.de}\` reduzido para \`${ev.para}\` (fila.processos)`
       case 'falha_inicio':
         return `Não foi possível iniciar ${ev.comando}: ${ev.erro}`
+      case 'tempos':
+        return `Fila: espera ${ev.esperaS.toFixed(1)}s · execução ${ev.execucaoS.toFixed(1)}s`
     }
   },
   hookNegado: (lancador: string, trecho: string, prefixo = '') =>
@@ -158,6 +160,8 @@ exit codes: 0 ok, 2 invalid usage, 75 no slot or wait timed out`,
         return ev.de === null ? `\`${ev.para}\` added (fila.processos)` : `\`${ev.de}\` lowered to \`${ev.para}\` (fila.processos)`
       case 'falha_inicio':
         return `Could not start ${ev.comando}: ${ev.erro}`
+      case 'tempos':
+        return `Queue: waited ${ev.esperaS.toFixed(1)}s · ran ${ev.execucaoS.toFixed(1)}s`
     }
   },
   hookNegado: (lancador, trecho, prefixo = '') =>
