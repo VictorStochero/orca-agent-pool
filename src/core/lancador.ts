@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
-import { basename, join } from 'node:path'
+import { join, posix, win32 } from 'node:path'
 import { gravarAtomico } from './atomico.ts'
+import { nomeDoExecutavel } from './executavel.ts'
 
 const SEM_PLUGIN =
   'agent-pool: plugin files not found. Open the Agent Pool panel in Orca and install the launcher again; if you removed the plugin, see Uninstall in its README.'
@@ -34,19 +35,56 @@ export function instalarLancador(bin: string, orcaExe: string | null, cli: strin
 }
 
 /**
+ * Executável do Orca que o lançador chama; null = `node` do PATH. O `orca-runtime` não roda um arquivo:
+ * vale o Electron da mesma instalação (`<raiz>/resources/runtime/bun-aot/orca-runtime`), se existir.
+ */
+function executavelDoOrca(execPath: string, plataforma: NodeJS.Platform, existe: (c: string) => boolean): string | null {
+  const nome = nomeDoExecutavel(execPath)
+  if (nome.startsWith('node')) return null
+  if (nome !== 'orca-runtime') return execPath
+  // shortcut: o nome do Electron no macOS não é conhecido aqui e cai no node; acrescentar quando for conferido num Mac.
+  const electron = { linux: 'orca-ide', win32: 'Orca.exe' }[plataforma as string]
+  if (!electron) return null
+  const caminho = plataforma === 'win32' ? win32 : posix
+  const achado = caminho.join(caminho.dirname(execPath), '..', '..', '..', electron)
+  return existe(achado) ? achado : null
+}
+
+/**
  * Argumentos do lançador desta instalação: o Node 24 do Orca roda TypeScript direto (o plugin do catálogo não traz dist/);
  * fora do Orca, o `node` do PATH. O worker (instala) e o doctor (confere) montam o esperado pela mesma regra.
  */
-export function argsLancador(bin: string, raizPlugin: string): Parameters<typeof instalarLancador> {
-  const orcaExe = basename(process.execPath).toLowerCase().startsWith('node') ? null : process.execPath
-  return [bin, orcaExe, join(raizPlugin, 'src', 'cli', 'main.ts'), process.platform]
+export function argsLancador(
+  bin: string,
+  raizPlugin: string,
+  execPath: string = process.execPath,
+  plataforma: NodeJS.Platform = process.platform,
+  existe: (c: string) => boolean = existsSync,
+): Parameters<typeof instalarLancador> {
+  const orcaExe = executavelDoOrca(execPath, plataforma, existe)
+  return [bin, orcaExe, join(raizPlugin, 'src', 'cli', 'main.ts'), plataforma]
 }
 
 /** Lançador que os hooks chamam: `.cmd` no Windows, o script sh nos demais. */
 export const caminhoLancador = (bin: string): string => join(bin, process.platform === 'win32' ? 'agent-pool.cmd' : 'agent-pool')
 
-export const lancadorEsperado = (bin: string, raizPlugin: string): Record<string, string> =>
-  arquivosLancador(...argsLancador(bin, raizPlugin))
+/** O `node` não sabe onde está o Orca: confere o executável gravado, pela mesma regra de quem instalou. */
+export function lancadorEsperado(
+  bin: string,
+  raizPlugin: string,
+  execPath: string = process.execPath,
+  plataforma: NodeJS.Platform = process.platform,
+): Record<string, string> {
+  const args = argsLancador(bin, raizPlugin, execPath, plataforma)
+  const sh = join(bin, 'agent-pool')
+  if (nomeDoExecutavel(execPath).startsWith('node') && existsSync(sh)) {
+    const gravado = /^ELECTRON_RUN_AS_NODE=1 exec "([^"]+)"/m.exec(readFileSync(sh, 'utf8'))?.[1]
+    // O sh guarda `/`; o `.cmd` esperado usa o separador nativo.
+    const exe = gravado && (plataforma === 'win32' ? win32.normalize(gravado) : gravado)
+    if (exe && existsSync(exe)) args[1] = executavelDoOrca(exe, plataforma, existsSync)
+  }
+  return arquivosLancador(...args)
+}
 
 /** Conteúdo diferente do esperado = aponta para outra pasta do plugin ou do Orca (atualização). */
 export function estadoLancador(esperado: Record<string, string>): 'ok' | 'ausente' | 'desatualizado' {

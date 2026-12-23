@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { after, describe, it } from 'node:test'
-import { arquivosLancador, instalarLancador } from '../src/core/lancador.ts'
+import { argsLancador, arquivosLancador, estadoLancador, instalarLancador, lancadorEsperado } from '../src/core/lancador.ts'
 
 const raizes: string[] = []
 const novo = () => {
@@ -66,6 +66,68 @@ describe('instalarLancador', () => {
     instalarLancador(bin, '/b/Orca', '/p/cli.mjs', 'linux')
     assert.match(readFileSync(join(bin, 'agent-pool'), 'utf8'), /"\/b\/Orca"/)
     assert.throws(() => instalarLancador(bin, '/a"b', '/p/cli.mjs', 'linux'))
+  })
+})
+
+describe('lançador quando o Orca roda o plugin pelo orca-runtime', () => {
+  const instalacao = (comElectron: boolean) => {
+    const bin = novo()
+    const raiz = join(dirname(bin), 'Orca')
+    const runtime = join(raiz, 'resources', 'runtime', 'bun-aot', 'orca-runtime')
+    const electron = join(raiz, 'orca-ide')
+    mkdirSync(dirname(runtime), { recursive: true })
+    writeFileSync(runtime, '')
+    if (comElectron) writeFileSync(electron, '')
+    return { bin, runtime, electron }
+  }
+  const gravar = (bin: string, execPath: string) => instalarLancador(...argsLancador(bin, '/p', execPath, 'linux'))
+  const conferir = (bin: string, execPath: string) => estadoLancador(lancadorEsperado(bin, '/p', execPath, 'linux'))
+
+  it('chama o Electron da mesma instalação', () => {
+    const { bin, runtime, electron } = instalacao(true)
+    assert.equal(argsLancador(bin, '/p', runtime, 'linux')[1], electron)
+  })
+  it('sem Electron ao lado usa o node do PATH', () => {
+    const { bin, runtime } = instalacao(false)
+    assert.equal(argsLancador(bin, '/p', runtime, 'linux')[1], null)
+  })
+  it('Electron direto e node seguem como antes', () => {
+    assert.equal(argsLancador('bin', '/p', '/opt/Orca/orca-ide', 'linux')[1], '/opt/Orca/orca-ide')
+    assert.equal(argsLancador('bin', '/p', '/usr/bin/node', 'linux')[1], null)
+  })
+  it('instala por um processo e confere por outro: ok', () => {
+    for (const comElectron of [true, false]) {
+      const { bin, runtime, electron } = instalacao(comElectron)
+      const processos = [runtime, '/usr/bin/node', ...(comElectron ? [electron] : [])]
+      for (const instala of processos.filter(p => p !== '/usr/bin/node')) {
+        gravar(bin, instala)
+        for (const confere of processos) assert.equal(conferir(bin, confere), 'ok', `${instala} -> ${confere}`)
+      }
+    }
+  })
+  it('lançador antigo com o orca-runtime fica desatualizado em qualquer processo', () => {
+    const { bin, runtime, electron } = instalacao(true)
+    instalarLancador(bin, runtime, join('/p', 'src', 'cli', 'main.ts'), 'linux')
+    for (const p of [runtime, electron, '/usr/bin/node']) assert.equal(conferir(bin, p), 'desatualizado', p)
+  })
+  it('node não aceita o Electron gravado que sumiu', () => {
+    const { bin, runtime, electron } = instalacao(true)
+    gravar(bin, runtime)
+    rmSync(electron)
+    assert.equal(conferir(bin, '/usr/bin/node'), 'desatualizado')
+  })
+  it('Windows: o .cmd segue a mesma regra', () => {
+    const runtime = 'C:\\Orca\\resources\\runtime\\bun-aot\\orca-runtime.exe'
+    const cmd = (existe: (c: string) => boolean) =>
+      arquivosLancador(...argsLancador('bin', 'C:\\p', runtime, 'win32', existe))[join('bin', 'agent-pool.cmd')]
+    assert.match(
+      cmd(c => c === 'C:\\Orca\\Orca.exe'),
+      /\r\n"C:\\Orca\\Orca\.exe" "[^"]+main\.ts" %\*\r\n/,
+    )
+    assert.match(
+      cmd(() => false),
+      /\r\nnode "[^"]+main\.ts" %\*\r\n/,
+    )
   })
 })
 
