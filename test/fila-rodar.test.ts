@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { test } from 'node:test'
+import { HISTORICO_MAX_BYTES } from '../src/core/fila/historico.ts'
 import { orfaoVivo } from '../src/core/fila/orfao.ts'
 import { chaveFila, nomeProjeto } from '../src/core/fila/recurso.ts'
-import { rodarNaFila } from '../src/core/fila/rodar.ts'
-import { listarTestes } from '../src/core/fila/travas.ts'
+import { type EventoFila, rodarNaFila } from '../src/core/fila/rodar.ts'
+import { listarTestes, soltarVaga } from '../src/core/fila/travas.ts'
 import { paths } from '../src/core/paths.ts'
 import type { ConfigFila } from '../src/core/tipos.ts'
 import { type InfoTrava, publicar } from '../src/core/trava.ts'
@@ -672,6 +673,93 @@ test('a saída da listagem nunca vai ao stdout do pai', async () => {
   assert.ok(!escritos.some(e => e.includes('SEGREDO_DA_LISTAGEM')))
 })
 
+const historico = (p: ReturnType<typeof paths>, nome = 'historico.jsonl') => readFileSync(join(p.state, nome), 'utf8')
+
+test('cada teste terminado registra espera e execução, sem a linha de comando', async () => {
+  const p = paths(tmp())
+  const dir = tmp()
+  const chave = chaveFila('banco', 'geral', 'x')
+  ocupar(p.fila, chave, 1, process.pid)
+  let t = 1_000_000
+  let voltas = 0
+  const eventos: EventoFila[] = []
+  const rodar = () =>
+    rodarNaFila({
+      dir,
+      comando: [...sai(3), 'SEGREDO'],
+      config: cfg({ vagas: 1, esperaMaxS: 2 }),
+      p,
+      env: {},
+      agora: () => t,
+      dormir: async ms => {
+        t += ms
+        if (++voltas === 4) soltarVaga(join(p.fila, chave), 1)
+      },
+      // Chamada logo depois do lançamento: é o tempo de execução no relógio falso.
+      listagem: () => {
+        t += 3000
+        return null
+      },
+      avisar: e => eventos.push(e),
+    })
+
+  assert.equal(await rodar(), 3)
+  ocupar(p.fila, chave, 1, process.pid)
+  assert.equal(await rodar(), 75)
+
+  const linhas = historico(p)
+    .trimEnd()
+    .split('\n')
+    .map(l => JSON.parse(l))
+  const comum = { projeto: basename(dir), processos: 8, vagas: 1, teto: 3 }
+  assert.deepEqual(linhas, [
+    { inicio: new Date(1_000_000).toISOString(), esperaS: 1, execucaoS: 3, codigo: 3, ...comum },
+    { inicio: new Date(1_004_000).toISOString(), esperaS: 2, execucaoS: 0, codigo: 75, ...comum },
+  ])
+  assert.doesNotMatch(historico(p), /SEGREDO|process\.exit/)
+  assert.deepEqual(
+    eventos.filter(e => e.codigo === 'tempos'),
+    [
+      { codigo: 'tempos', esperaS: 1, execucaoS: 3 },
+      { codigo: 'tempos', esperaS: 2, execucaoS: 0 },
+    ],
+  )
+})
+
+test('histórico cheio vira historico.1.jsonl e o novo começa do zero', async () => {
+  const p = paths(tmp())
+  const velho = `${'x'.repeat(HISTORICO_MAX_BYTES)}\n`
+  arquivos(p.state, { 'historico.jsonl': velho, 'historico.1.jsonl': 'descartado\n' })
+  assert.equal(await rodarNaFila({ dir: tmp(), comando: sai(0), config: cfg(), p, env: {} }), 0)
+  assert.equal(historico(p, 'historico.1.jsonl'), velho)
+  assert.equal(JSON.parse(historico(p)).codigo, 0)
+})
+
+test('falha ao gravar o histórico não muda o código do teste', async () => {
+  const p = paths(tmp())
+  mkdirSync(join(p.state, 'historico.jsonl'), { recursive: true })
+  assert.equal(await rodarNaFila({ dir: tmp(), comando: sai(7), config: cfg(), p, env: {} }), 7)
+})
+
+test('stderr fechado pelo leitor não troca o código de saída do teste', async () => {
+  const main = join(import.meta.dirname, '..', 'src', 'cli', 'main.ts')
+  const script = 'setTimeout(() => process.exit(3), 300)'
+  const home = arquivos(tmp(), { 'orca-falso': '' })
+  const filho = spawn(
+    process.execPath,
+    // Neto `node`, não execPath: o CLI limpa ELECTRON_RUN_AS_NODE e, no `orca plugin test`, abriria o app.
+    ['--experimental-strip-types', '--no-warnings', main, 'test', '--', 'node', '-e', script],
+    {
+      cwd: tmp(),
+      // Sem bit de execução: nada chama o Orca instalado (um caminho ausente cairia nele).
+      env: envCasa(home, { ...process.env, ORCA_CMD: join(home, 'orca-falso') }),
+      stdio: ['ignore', 'ignore', 'pipe'],
+    },
+  )
+  filho.stderr.destroy()
+  assert.equal(await new Promise(r => filho.on('close', r)), 3)
+})
+
 test('fila.ram_min: 0 não consulta a RAM; abaixo do mínimo espera e libera quando sobe', async () => {
   let leituras = 0
   const desligado = await rodarNaFila({
@@ -701,7 +789,7 @@ test('fila.ram_min: 0 não consulta a RAM; abaixo do mínimo espera e libera qua
     ...r,
   })
   assert.equal(code, 0)
-  assert.deepEqual(eventos, ['aguardando', 'ram 1.5/4']) // um aviso só, mesmo com várias voltas
+  assert.deepEqual(eventos, ['aguardando', 'ram 1.5/4', 'tempos']) // um aviso só, mesmo com várias voltas
 })
 
 test('fila.ram_min: a leitura da RAM é reaproveitada por 2 s', async () => {
@@ -763,7 +851,7 @@ test('fila.ram_min: RAM que não sobe estoura a espera com 75 e libera a vaga da
     ...relogio(),
   })
   assert.equal(code, 75)
-  assert.deepEqual(eventos, ['aguardando', 'aguardando_ram', 'ocupada _teto'])
+  assert.deepEqual(eventos, ['aguardando', 'aguardando_ram', 'ocupada _teto', 'tempos'])
   assert.deepEqual(listarTestes(p), [])
 })
 
