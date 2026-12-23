@@ -66,9 +66,9 @@ function electronGravado(sh: string, plataforma: NodeJS.Platform, existe: (c: st
   const exe = caminho.normalize(gravado)
   const nome = caminho.basename(exe)
   const mesmoNome = plataforma === 'win32' ? nome.toLowerCase() === electron.toLowerCase() : nome === electron
-  // No Linux o CLI do Orca tem o mesmo nome do Electron, mas fica numa pasta `bin` e não roda um arquivo.
-  if (!mesmoNome || caminho.basename(caminho.dirname(exe)) === 'bin') return null
-  return existe(exe) ? exe : null
+  // O CLI do Orca e os atalhos dele têm o mesmo nome do Electron e não rodam um arquivo: só a instalação traz o `app.asar`.
+  const instalado = existe(caminho.join(caminho.dirname(exe), 'resources', 'app.asar'))
+  return mesmoNome && instalado && existe(exe) ? exe : null
 }
 
 /**

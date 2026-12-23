@@ -77,6 +77,7 @@ describe('lançador quando o Orca roda o plugin pelo orca-runtime', () => {
     const electron = join(raiz, 'orca-ide')
     mkdirSync(dirname(runtime), { recursive: true })
     writeFileSync(runtime, '')
+    writeFileSync(join(raiz, 'resources', 'app.asar'), '')
     if (comElectron) writeFileSync(electron, '')
     return { bin, runtime, electron }
   }
@@ -117,18 +118,19 @@ describe('lançador quando o Orca roda o plugin pelo orca-runtime', () => {
     assert.equal(conferir(bin, '/usr/bin/node'), 'desatualizado')
   })
   describe('node recusa o que está gravado e não é o Electron do Orca', () => {
-    const recusa = (monta: (raiz: string) => string) => () => {
-      const bin = novo()
-      const exe = monta(dirname(bin))
-      assert.ok(existsSync(exe))
-      instalarLancador(bin, exe, join('/p', 'src', 'cli', 'main.ts'), 'linux')
-      assert.equal(conferir(bin, '/usr/bin/node'), 'desatualizado')
-    }
     const arquivo = (...partes: string[]) => {
       const f = join(...partes)
       mkdirSync(dirname(f), { recursive: true })
       writeFileSync(f, '')
       return f
+    }
+    const recusa = (monta: (raiz: string) => string) => () => {
+      const bin = novo()
+      arquivo(dirname(bin), 'Orca', 'resources', 'app.asar')
+      const exe = monta(dirname(bin))
+      assert.ok(existsSync(exe))
+      instalarLancador(bin, exe, join('/p', 'src', 'cli', 'main.ts'), 'linux')
+      assert.equal(conferir(bin, '/usr/bin/node'), 'desatualizado')
     }
     it(
       'outro executável',
@@ -137,6 +139,10 @@ describe('lançador quando o Orca roda o plugin pelo orca-runtime', () => {
     it(
       'o CLI do Orca, de mesmo nome, em resources/bin',
       recusa(raiz => arquivo(raiz, 'Orca', 'resources', 'bin', 'orca-ide')),
+    )
+    it(
+      'o atalho do CLI do Orca, de mesmo nome, fora da instalação',
+      recusa(raiz => arquivo(raiz, 'linux-orca-cli-shim', 'orca-ide')),
     )
     it(
       'um diretório',
@@ -160,11 +166,13 @@ describe('lançador quando o Orca roda o plugin pelo orca-runtime', () => {
     const conferirWin = (exe: string) => {
       const bin = novo()
       instalarLancador(bin, exe, join('C:\\p', 'src', 'cli', 'main.ts'), 'win32')
-      return estadoLancador(lancadorEsperado(bin, 'C:\\p', 'C:\\nodejs\\node.exe', 'win32', c => c === exe))
+      const existe = (c: string) => c === exe || c === 'C:\\Orca\\resources\\app.asar'
+      return estadoLancador(lancadorEsperado(bin, 'C:\\p', 'C:\\nodejs\\node.exe', 'win32', existe))
     }
     assert.equal(conferirWin('C:\\Orca\\Orca.exe'), 'ok')
     assert.equal(conferirWin('C:\\Orca\\orca.EXE'), 'ok')
     assert.equal(conferirWin('C:\\Orca\\outro.exe'), 'desatualizado')
+    assert.equal(conferirWin('C:\\atalho\\Orca.exe'), 'desatualizado')
   })
   it('Windows: o .cmd segue a mesma regra', () => {
     const runtime = 'C:\\Orca\\resources\\runtime\\bun-aot\\orca-runtime.exe'
