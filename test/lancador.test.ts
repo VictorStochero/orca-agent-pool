@@ -116,6 +116,56 @@ describe('lançador quando o Orca roda o plugin pelo orca-runtime', () => {
     rmSync(electron)
     assert.equal(conferir(bin, '/usr/bin/node'), 'desatualizado')
   })
+  describe('node recusa o que está gravado e não é o Electron do Orca', () => {
+    const recusa = (monta: (raiz: string) => string) => () => {
+      const bin = novo()
+      const exe = monta(dirname(bin))
+      assert.ok(existsSync(exe))
+      instalarLancador(bin, exe, join('/p', 'src', 'cli', 'main.ts'), 'linux')
+      assert.equal(conferir(bin, '/usr/bin/node'), 'desatualizado')
+    }
+    const arquivo = (...partes: string[]) => {
+      const f = join(...partes)
+      mkdirSync(dirname(f), { recursive: true })
+      writeFileSync(f, '')
+      return f
+    }
+    it(
+      'outro executável',
+      recusa(raiz => arquivo(raiz, 'Orca', 'orca-sidecar')),
+    )
+    it(
+      'o CLI do Orca, de mesmo nome, em resources/bin',
+      recusa(raiz => arquivo(raiz, 'Orca', 'resources', 'bin', 'orca-ide')),
+    )
+    it(
+      'um diretório',
+      recusa(raiz => raiz),
+    )
+    it(
+      'um diretório com o nome do Electron',
+      recusa(raiz => {
+        const d = join(raiz, 'Orca', 'orca-ide')
+        mkdirSync(d, { recursive: true })
+        return d
+      }),
+    )
+  })
+  it('orca-runtime ignora diretório com o nome do Electron', () => {
+    const { bin, runtime, electron } = instalacao(false)
+    mkdirSync(electron)
+    assert.equal(argsLancador(bin, '/p', runtime, 'linux')[1], null)
+  })
+  it('Windows: node confere o .cmd com o separador nativo e sem diferenciar maiúsculas', () => {
+    const conferirWin = (exe: string) => {
+      const bin = novo()
+      instalarLancador(bin, exe, join('C:\\p', 'src', 'cli', 'main.ts'), 'win32')
+      return estadoLancador(lancadorEsperado(bin, 'C:\\p', 'C:\\nodejs\\node.exe', 'win32', c => c === exe))
+    }
+    assert.equal(conferirWin('C:\\Orca\\Orca.exe'), 'ok')
+    assert.equal(conferirWin('C:\\Orca\\orca.EXE'), 'ok')
+    assert.equal(conferirWin('C:\\Orca\\outro.exe'), 'desatualizado')
+  })
   it('Windows: o .cmd segue a mesma regra', () => {
     const runtime = 'C:\\Orca\\resources\\runtime\\bun-aot\\orca-runtime.exe'
     const cmd = (existe: (c: string) => boolean) =>
