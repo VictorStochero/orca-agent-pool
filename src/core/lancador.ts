@@ -73,7 +73,8 @@ function executavelDoOrca(
   const caminho = caminhoDe(plataforma)
   const achado = caminho.join(caminho.dirname(execPath), '..', '..', '..', electron)
   if (existe(achado)) return achado
-  const doPai = plataforma === 'linux' ? pai() : null
+  // Pacote atualizado com o Orca aberto: o /proc marca o binário antigo, e o novo está no mesmo caminho.
+  const doPai = plataforma === 'linux' ? pai()?.replace(/ \(deleted\)$/, '') : null
   return doPai && ehElectronDoSistema(doPai, existe) ? doPai : null
 }
 
