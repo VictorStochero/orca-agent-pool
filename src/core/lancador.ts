@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readlinkSync, statSync } from 'node:fs'
 import { join, posix, win32 } from 'node:path'
 import { gravarAtomico } from './atomico.ts'
 import { nomeDoExecutavel } from './executavel.ts'
@@ -41,11 +41,30 @@ const caminhoDe = (plataforma: NodeJS.Platform) => (plataforma === 'win32' ? win
 
 const ehArquivo = (c: string): boolean => existsSync(c) && statSync(c).isFile()
 
+/** Executável do processo pai no Linux; null se não der para ler. */
+function executavelDoPai(): string | null {
+  try {
+    return readlinkSync(`/proc/${process.ppid}/exe`)
+  } catch {
+    return null
+  }
+}
+
+/** Electron do sistema (pacote de distribuição, ex.: `/usr/lib/electron45/electron`): traz o `default_app.asar` ao lado. */
+const ehElectronDoSistema = (exe: string, existe: (c: string) => boolean): boolean =>
+  posix.basename(exe) === 'electron' && existe(exe) && existe(posix.join(posix.dirname(exe), 'resources', 'default_app.asar'))
+
 /**
  * Executável do Orca que o lançador chama; null = `node` do PATH. O `orca-runtime` não roda um arquivo:
- * vale o Electron da mesma instalação (`<raiz>/resources/runtime/bun-aot/orca-runtime`), se existir.
+ * vale o Electron da mesma instalação (`<raiz>/resources/runtime/bun-aot/orca-runtime`), se existir;
+ * no Linux, senão, o Electron do sistema que abriu o `orca-runtime` (pacote sem Electron próprio, ex.: Arch).
  */
-function executavelDoOrca(execPath: string, plataforma: NodeJS.Platform, existe: (c: string) => boolean): string | null {
+function executavelDoOrca(
+  execPath: string,
+  plataforma: NodeJS.Platform,
+  existe: (c: string) => boolean,
+  pai: () => string | null,
+): string | null {
   const nome = nomeDoExecutavel(execPath)
   if (nome.startsWith('node')) return null
   if (nome !== 'orca-runtime') return execPath
@@ -53,7 +72,10 @@ function executavelDoOrca(execPath: string, plataforma: NodeJS.Platform, existe:
   if (!electron) return null
   const caminho = caminhoDe(plataforma)
   const achado = caminho.join(caminho.dirname(execPath), '..', '..', '..', electron)
-  return existe(achado) ? achado : null
+  if (existe(achado)) return achado
+  // Pacote atualizado com o Orca aberto: o /proc marca o binário antigo, e o novo está no mesmo caminho.
+  const doPai = plataforma === 'linux' ? pai()?.replace(/ \(deleted\)$/, '') : null
+  return doPai && ehElectronDoSistema(doPai, existe) ? doPai : null
 }
 
 /** Electron do Orca que o lançador `sh` já chama; null se for outra coisa ou não existir (inclusive o `orca-runtime`, que não serve). */
@@ -62,6 +84,7 @@ function electronGravado(sh: string, plataforma: NodeJS.Platform, existe: (c: st
   const electron = ELECTRON[plataforma]
   if (!gravado || !electron) return null
   const caminho = caminhoDe(plataforma)
+  if (plataforma === 'linux' && ehElectronDoSistema(gravado, existe)) return gravado
   // O sh guarda `/`; o `.cmd` esperado usa o separador nativo.
   const exe = caminho.normalize(gravado)
   const nome = caminho.basename(exe)
@@ -81,8 +104,9 @@ export function argsLancador(
   execPath: string = process.execPath,
   plataforma: NodeJS.Platform = process.platform,
   existe: (c: string) => boolean = ehArquivo,
+  pai: () => string | null = executavelDoPai,
 ): Parameters<typeof instalarLancador> {
-  const orcaExe = executavelDoOrca(execPath, plataforma, existe)
+  const orcaExe = executavelDoOrca(execPath, plataforma, existe, pai)
   return [bin, orcaExe, join(raizPlugin, 'src', 'cli', 'main.ts'), plataforma]
 }
 
@@ -96,8 +120,9 @@ export function lancadorEsperado(
   execPath: string = process.execPath,
   plataforma: NodeJS.Platform = process.platform,
   existe: (c: string) => boolean = ehArquivo,
+  pai: () => string | null = executavelDoPai,
 ): Record<string, string> {
-  const args = argsLancador(bin, raizPlugin, execPath, plataforma, existe)
+  const args = argsLancador(bin, raizPlugin, execPath, plataforma, existe, pai)
   const sh = join(bin, 'agent-pool')
   if (nomeDoExecutavel(execPath).startsWith('node') && existsSync(sh)) args[1] = electronGravado(sh, plataforma, existe)
   return arquivosLancador(...args)

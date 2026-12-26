@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { join, posix } from 'node:path'
 import { after, describe, it } from 'node:test'
 import { argsLancador, arquivosLancador, estadoLancador, instalarLancador, lancadorEsperado } from '../src/core/lancador.ts'
 
@@ -70,14 +70,16 @@ describe('instalarLancador', () => {
 })
 
 describe('lançador quando o Orca roda o plugin pelo orca-runtime', () => {
+  // Simula Linux com arquivos reais: no Windows a pasta temporária vem com `\`, que as funções posix não separam.
+  const novoPosix = () => novo().replaceAll('\\', '/')
   const instalacao = (comElectron: boolean) => {
-    const bin = novo()
-    const raiz = join(dirname(bin), 'Orca')
-    const runtime = join(raiz, 'resources', 'runtime', 'bun-aot', 'orca-runtime')
-    const electron = join(raiz, 'orca-ide')
-    mkdirSync(dirname(runtime), { recursive: true })
+    const bin = novoPosix()
+    const raiz = posix.join(posix.dirname(bin), 'Orca')
+    const runtime = posix.join(raiz, 'resources', 'runtime', 'bun-aot', 'orca-runtime')
+    const electron = posix.join(raiz, 'orca-ide')
+    mkdirSync(posix.dirname(runtime), { recursive: true })
     writeFileSync(runtime, '')
-    writeFileSync(join(raiz, 'resources', 'app.asar'), '')
+    writeFileSync(posix.join(raiz, 'resources', 'app.asar'), '')
     if (comElectron) writeFileSync(electron, '')
     return { bin, runtime, electron }
   }
@@ -119,15 +121,15 @@ describe('lançador quando o Orca roda o plugin pelo orca-runtime', () => {
   })
   describe('node recusa o que está gravado e não é o Electron do Orca', () => {
     const arquivo = (...partes: string[]) => {
-      const f = join(...partes)
-      mkdirSync(dirname(f), { recursive: true })
+      const f = posix.join(...partes)
+      mkdirSync(posix.dirname(f), { recursive: true })
       writeFileSync(f, '')
       return f
     }
     const recusa = (monta: (raiz: string) => string) => () => {
-      const bin = novo()
-      arquivo(dirname(bin), 'Orca', 'resources', 'app.asar')
-      const exe = monta(dirname(bin))
+      const bin = novoPosix()
+      arquivo(posix.dirname(bin), 'Orca', 'resources', 'app.asar')
+      const exe = monta(posix.dirname(bin))
       assert.ok(existsSync(exe))
       instalarLancador(bin, exe, join('/p', 'src', 'cli', 'main.ts'), 'linux')
       assert.equal(conferir(bin, '/usr/bin/node'), 'desatualizado')
@@ -151,11 +153,37 @@ describe('lançador quando o Orca roda o plugin pelo orca-runtime', () => {
     it(
       'um diretório com o nome do Electron',
       recusa(raiz => {
-        const d = join(raiz, 'Orca', 'orca-ide')
+        const d = posix.join(raiz, 'Orca', 'orca-ide')
         mkdirSync(d, { recursive: true })
         return d
       }),
     )
+  })
+  describe('pacote que usa o Electron do sistema', () => {
+    const runtime = '/usr/lib/stably-orca/runtime/bun-aot/orca-runtime'
+    const electron = '/usr/lib/electron45/electron'
+    const existe = (c: string) => [electron, '/usr/lib/electron45/resources/default_app.asar'].includes(c)
+    const args = (bin: string, pai: string | null) => argsLancador(bin, '/p', runtime, 'linux', existe, () => pai)
+
+    it('chama o Electron que abriu o orca-runtime e confere igual em qualquer processo', () => {
+      const bin = novo()
+      assert.equal(args(bin, electron)[1], electron)
+      instalarLancador(...args(bin, electron))
+      for (const p of [runtime, electron, '/usr/bin/node'])
+        assert.equal(estadoLancador(lancadorEsperado(bin, '/p', p, 'linux', existe, () => electron)), 'ok', p)
+    })
+    it('lançador da 1.0.23, com o node do PATH, fica desatualizado', () => {
+      const bin = novo()
+      instalarLancador(...args(bin, null))
+      assert.equal(estadoLancador(lancadorEsperado(bin, '/p', runtime, 'linux', existe, () => electron)), 'desatualizado')
+    })
+    it('Electron trocado por atualização com o Orca aberto: usa o novo, no mesmo caminho', () => {
+      assert.equal(args('bin', `${electron} (deleted)`)[1], electron)
+    })
+    it('pai que não é Electron, sumiu ou não pôde ser lido: node do PATH', () => {
+      for (const pai of ['/usr/bin/bash', '/usr/lib/electron44/electron', '/usr/lib/electron44/electron (deleted)', null])
+        assert.equal(args('bin', pai)[1], null)
+    })
   })
   it('orca-runtime ignora diretório com o nome do Electron', () => {
     const { bin, runtime, electron } = instalacao(false)
