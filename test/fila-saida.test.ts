@@ -108,6 +108,19 @@ test('compacto: a última linha junta os pontos das linhas seguidas e do pendent
   assert.equal(a.estado()?.linha, 'Tests: 304 passed')
 })
 
+test('compacto: a última linha guarda só os 2000 pontos do fim, e a contagem segue inteira', () => {
+  const fechadas = acompanharSaida(() => 1)
+  fechadas.receber('out', Buffer.from(`${'.'.repeat(150)}\n`.repeat(120)))
+  fechadas.receber('out', Buffer.from('F\n'))
+  const pendente = acompanharSaida(() => 1)
+  pendente.receber('out', Buffer.from(`${'.'.repeat(18_000)}F`))
+  for (const a of [fechadas, pendente]) {
+    const s = a.estado()
+    assert.equal(s?.linha, `${'.'.repeat(1999)}F`)
+    assert.deepEqual([s?.feitos, s?.passou, s?.falhou], [18_001, 18_000, 1])
+  }
+})
+
 test('PHPUnit padrão e pytest: os pontos pendentes não trocam a última linha com o contador', () => {
   assert.equal(alimentar('....  4 / 10 ( 40%)\n', '..')?.linha, '....  4 / 10 ( 40%)')
   assert.equal(alimentar('........ [ 45%]\n', '....')?.linha, '........ [ 45%]')

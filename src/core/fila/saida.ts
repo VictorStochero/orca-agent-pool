@@ -10,6 +10,8 @@ const PHPUNIT = /(\d+)\s*\/\s*(\d+)\s*\(\s*(\d+)%\)\s*$/
 const PYTEST = /\[\s*(\d+)%\]\s*$/
 const TEAMCITY = /^##teamcity\[(testFinished|testFailed|testIgnored)\s/
 const MAX_LINHA = 200
+/** Pontos do compacto guardados na última linha: o Orca recusa o painel inteiro com um texto acima de 16384 caracteres. */
+const MAX_PONTOS = 2000
 // Linha feita só dos símbolos de progresso do PHPUnit/Pest compacto (com espaços).
 const SIMBOLOS = /^[.⨯✓!sSEFIRWDN\s-]+$/
 const PASSOU = new Set(['.', '✓', '✔'])
@@ -57,7 +59,7 @@ export function acompanharSaida(agora: () => number) {
   let acc = VAZIA
   let visto = false
   let totalListado: number | null = null
-  /** Compacto: as linhas seguidas só de símbolos juntas, para a última linha mostrar todos os pontos e não só a última quebra. */
+  /** Compacto: as linhas seguidas só de símbolos juntas, para a última linha mostrar os últimos MAX_PONTOS e não só a última quebra. */
   let pontos = ''
 
   const linha = (bruta: string) => {
@@ -67,7 +69,7 @@ export function acompanharSaida(agora: () => number) {
     const ph = PHPUNIT.exec(l)
     const py = PYTEST.exec(l)
     const simbolos = ph || py ? null : contarSimbolos(l)
-    pontos = simbolos ? pontos + l : ''
+    pontos = simbolos ? (pontos + l).slice(-MAX_PONTOS) : ''
     s.linha = simbolos ? pontos : l.slice(0, MAX_LINHA)
     if (ph) {
       ;[s.feitos, s.total, s.pct] = [Number(ph[1]), Number(ph[2]), Number(ph[3])]
@@ -98,7 +100,7 @@ export function acompanharSaida(agora: () => number) {
       const r: SaidaTeste = {
         ...s,
         // Com contador impresso (PHPUnit padrão ou pytest), a última linha completa traz o progresso: o pendente não a troca.
-        linha: pendente && s.pct === null ? pontos + pendente : s.linha,
+        linha: pendente && s.pct === null ? (pontos + pendente).slice(-MAX_PONTOS) : s.linha,
         feitos: s.total === null && c.feitos ? c.feitos : s.feitos,
         passou: c.feitos ? c.passou : null,
         falhou: c.feitos ? c.falhou : null,
