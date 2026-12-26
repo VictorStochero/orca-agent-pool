@@ -157,6 +157,29 @@ describe('lançador quando o Orca roda o plugin pelo orca-runtime', () => {
       }),
     )
   })
+  describe('pacote que usa o Electron do sistema', () => {
+    const runtime = '/usr/lib/stably-orca/runtime/bun-aot/orca-runtime'
+    const electron = '/usr/lib/electron45/electron'
+    const existe = (c: string) => [electron, '/usr/lib/electron45/resources/default_app.asar'].includes(c)
+    const args = (bin: string, pai: string | null) => argsLancador(bin, '/p', runtime, 'linux', existe, () => pai)
+
+    it('chama o Electron que abriu o orca-runtime e confere igual em qualquer processo', () => {
+      const bin = novo()
+      assert.equal(args(bin, electron)[1], electron)
+      instalarLancador(...args(bin, electron))
+      for (const p of [runtime, electron, '/usr/bin/node'])
+        assert.equal(estadoLancador(lancadorEsperado(bin, '/p', p, 'linux', existe, () => electron)), 'ok', p)
+    })
+    it('lançador da 1.0.23, com o node do PATH, fica desatualizado', () => {
+      const bin = novo()
+      instalarLancador(...args(bin, null))
+      assert.equal(estadoLancador(lancadorEsperado(bin, '/p', runtime, 'linux', existe, () => electron)), 'desatualizado')
+    })
+    it('pai que não é Electron, sumiu ou não pôde ser lido: node do PATH', () => {
+      for (const pai of ['/usr/bin/bash', '/usr/lib/electron44/electron', `${electron} (deleted)`, null])
+        assert.equal(args('bin', pai)[1], null)
+    })
+  })
   it('orca-runtime ignora diretório com o nome do Electron', () => {
     const { bin, runtime, electron } = instalacao(false)
     mkdirSync(electron)
