@@ -5,7 +5,7 @@ import { lancar, separarAtribuicoes } from '../executavel.ts'
 import type { Paths } from '../paths.ts'
 import { ramLivreGb } from '../pool/memoria.ts'
 import type { ConfigFila, OrcaCli } from '../tipos.ts'
-import { anotar, esperar, type InfoTrava, publicar, removerMelhorEsforco, vivoPadrao } from '../trava.ts'
+import { anotar, comTrava, esperar, type InfoTrava, publicar, removerMelhorEsforco, TravaOcupada, vivoPadrao } from '../trava.ts'
 import { detectarExecutor, type Executor } from './executores.ts'
 import { registrarMedida } from './historico.ts'
 import { contarListagem, planoDeListagem } from './listagem.ts'
@@ -13,8 +13,11 @@ import { aquecerOrfaos } from './orfao.ts'
 import { comLimpezaDeBancos, limitarProcessos } from './processos.ts'
 import { chaveFila, detectarRecurso, nomeProjeto } from './recurso.ts'
 import { acompanharSaida } from './saida.ts'
-import { iniciadosRecentes, limparTravasMortas, ocupantes, soltarVaga, TETO, temVagaLivre, tomarVaga } from './travas.ts'
+import { iniciadosRecentes, limparTravasMortas, ocupantes, soltarVaga, TETO, tomarVaga, vivas } from './travas.ts'
 
+/** Trava curta que serializa contar, conferir e publicar vaga; o "." a esconde de `pastas()`. */
+const DECISAO = '.decisao'
+const LIMITE_DECISAO_MS = 500
 const POLL_MS = 250
 const GRAVAR_SAIDA_MS = 1000
 const DRENAR_SAIDA_MS = 500
@@ -155,79 +158,75 @@ export async function rodarNaFila(o: OpcoesRodar): Promise<number> {
   }
   const lerRam = o.ramLivre ?? (o.orca ? () => ramLivreGb(o.orca!) : async () => null)
   let leitura: { em: number; livre: number | null } | null = null
-  /** Bloqueio por RAM (null = livre para seguir): a livre, descontado o mínimo de cada teste iniciado há menos de 60 s, precisa cobrir o mínimo. */
-  async function faltaRam(): Promise<{ livre: number; minimo: number } | null> {
-    const minimo = atual.ramMinGb ?? 0
-    if (!(minimo > 0)) return null
-    // Teto cheio: a vaga não sai de qualquer jeito, e a leitura da RAM (orca diagnostics) é cara.
-    if (!temVagaLivre(baseTeto, atual.teto, vivoPadrao, o.orfao)) return null
+  /** RAM livre para a decisão desta volta, lida fora da trava (orca diagnostics é lento); null sem mínimo ou com o teto cheio. */
+  async function medirRam(): Promise<typeof leitura> {
+    if (!((atual.ramMinGb ?? 0) > 0) || vivas(baseTeto, vivoPadrao, o.orfao).length >= atual.teto) return null
     if (!leitura || agora() - leitura.em >= RAM_CACHE_MS) leitura = { em: agora(), livre: await lerRam() }
-    const { livre } = leitura
-    if (livre === null) return null
-    const recentes = iniciadosRecentes(p, agora(), RECENTE_MS, vivoPadrao, o.orfao)
-    return livre - minimo * recentes >= minimo ? null : { livre, minimo }
+    return leitura
   }
 
   let vagaFila = null as { chave: string; base: string; vaga: number } | null
-  let vagaTeto: number | null = null
+  let vagaTeto = null as number | null
 
-  /** Quem gasta vaga na fila `chave` no modo atual, fora este teste. */
-  const gastam = (chave: string, minha: string | null) =>
-    ocupantes(p, chave, i => chaveFila(atual.modo, i.recurso ?? '', i.projeto ?? ''), minha, vivoPadrao, o.orfao)
-
-  function tomarDaFila(): boolean {
-    const chave = chaveDe(atual)
-    const n = vagasDe(atual)
-    const { indices, deFora } = gastam(chave, null)
-    // Maior índice que se pode tomar: os ocupados acima dele e os de outra pasta também gastam o limite.
-    let m = n
-    while (m > 0 && m + deFora + indices.filter(i => i > m).length > n) m--
-    const base = join(p.fila, chave)
-    const vaga = tomarVaga(base, m, info(chave), vivoPadrao, o.orfao)
-    if (vaga !== null) vagaFila = { chave, base, vaga }
-    return vaga !== null
-  }
-
-  /** A vaga segurada ainda é da fila do modo atual e cabe no limite dela? */
-  function aindaVale({ chave, base, vaga }: NonNullable<typeof vagaFila>): boolean {
-    if (chave !== chaveDe(atual)) return false
-    const { indices, deFora } = gastam(chave, join(base, String(vaga)))
-    return indices.length + deFora < vagasDe(atual)
-  }
-
-  let registrado: { fila: string; comando: string | null } | null = null
-  let avisada: string | null = null
-  let avisouRam = false
-  const apagarEspera = () => {
-    removerMelhorEsforco(dirEspera)
-    registrado = null
+  const soltarDaFila = () => {
+    if (vagaFila) soltarVaga(vagaFila.base, vagaFila.vaga)
+    vagaFila = null
   }
 
   /**
-   * Espera a vaga da fila ou, já com ela (`noTeto`), a do teto e a RAM. 'desistiu': prazo ou sinal; 'trocou': a vaga da fila
-   * deixou de valer no modo atual.
+   * Confere e publica a vaga que falta (a da fila; com ela, a do teto). Roda com a trava da decisão: entre contar e publicar
+   * nenhum outro processo publica. Devolve a falta de RAM que segurou o teto, se foi ela.
    */
-  async function pegar(noTeto: boolean): Promise<'pegou' | 'trocou' | 'desistiu'> {
-    for (;;) {
-      // O sinal é conferido depois da última espera antes do tomarVaga (o aquecimento; o dormir fecha a volta
-      // anterior), senão a vaga que abre lança o teste de um agente já interrompido.
+  function decidir(ram: typeof leitura): { livre: number; minimo: number } | null {
+    if (sinal) return null
+    reler()
+    const chave = chaveDe(atual)
+    const n = vagasDe(atual)
+    const gastam = ocupantes(p, chave, i => chaveFila(atual.modo, i.recurso ?? '', i.projeto ?? ''), vivoPadrao, o.orfao)
+    if (!vagaFila) {
+      const base = join(p.fila, chave)
+      const vaga = gastam < n ? tomarVaga(base, n, info(chave), vivoPadrao, o.orfao) : null
+      if (vaga !== null) vagaFila = { chave, base, vaga }
+      return null
+    }
+    // Trocou a fila ou o limite baixou: a vaga segurada (contada em `gastam`) não vale mais.
+    if (vagaFila.chave !== chave || gastam > n) {
+      soltarDaFila()
+      return null
+    }
+    if (vivas(baseTeto, vivoPadrao, o.orfao).length >= atual.teto) return null
+    const minimo = atual.ramMinGb ?? 0
+    if (minimo > 0) {
+      // Teto cheio na hora de ler: sem leitura desta volta não se toma a vaga.
+      if (!ram) return null
+      const recentes = iniciadosRecentes(p, agora(), RECENTE_MS, vivoPadrao, o.orfao)
+      if (ram.livre !== null && ram.livre - minimo * recentes < minimo) return { livre: ram.livre, minimo }
+    }
+    vagaTeto = tomarVaga(baseTeto, atual.teto, info(TETO), vivoPadrao, o.orfao)
+    return null
+  }
+
+  /** Espera as duas vagas; sai também por prazo ou sinal. */
+  async function esperarVagas(): Promise<void> {
+    let registrado: { fila: string; comando: string | null } | null = null
+    let avisada: string | null = null
+    let avisouRam = false
+    while (vagaTeto === null) {
       await aquecer()
-      reler()
-      const ram = noTeto ? await faltaRam() : null
-      // A leitura da RAM demora: a fila é conferida com a config de quando se lança.
-      if (noTeto) {
-        reler()
-        if (!aindaVale(vagaFila!)) return 'trocou'
+      const ram = vagaFila ? await medirRam() : null
+      const tinha = vagaFila
+      let falta: ReturnType<typeof decidir> = null
+      try {
+        falta = await comTrava(join(p.fila, DECISAO), LIMITE_DECISAO_MS, () => decidir(ram))
+      } catch (e) {
+        // Trava ocupada: nada foi decidido, tenta na próxima volta.
+        if (!(e instanceof TravaOcupada)) throw e
       }
-      if (sinal) return 'desistiu'
-      if (!noTeto) {
-        if (tomarDaFila()) return 'pegou'
-      } else if (!ram) {
-        vagaTeto = tomarVaga(baseTeto, atual.teto, info(TETO), vivoPadrao, o.orfao)
-        if (vagaTeto !== null) return 'pegou'
-      }
-      if (agora() >= limite) return 'desistiu'
-      const fila = noTeto ? TETO : chaveDe(atual)
+      if (sinal || vagaTeto !== null) return
+      // Tomou ou devolveu a vaga da fila: segue para a outra fase sem dormir.
+      if (vagaFila !== tinha) continue
+      if (agora() >= limite) return
+      const fila = vagaFila ? TETO : chaveDe(atual)
       const i = info(fila)
       if (!registrado) {
         removerMelhorEsforco(dirEspera)
@@ -238,30 +237,18 @@ export async function rodarNaFila(o: OpcoesRodar): Promise<number> {
         avisar({ codigo: 'aguardando', fila })
         avisada = fila
       }
-      if (ram && !avisouRam) {
-        avisar({ codigo: 'aguardando_ram', ...ram })
+      if (falta && !avisouRam) {
+        avisar({ codigo: 'aguardando_ram', ...falta })
         avisouRam = true
       }
       await dormir(POLL_MS)
     }
   }
 
-  const soltarDaFila = () => {
-    if (vagaFila) soltarVaga(vagaFila.base, vagaFila.vaga)
-    vagaFila = null
-  }
-
   const limpezas: (() => void)[] = []
   try {
-    // Depois de uma troca, o registro de espera fica até o fim: apagá-lo zeraria a contagem de quem espera.
-    let trocou = false
-    while ((await pegar(false)) === 'pegou') {
-      if (!trocou) apagarEspera()
-      if ((await pegar(true)) !== 'trocou') break
-      trocou = true
-      soltarDaFila()
-    }
-    apagarEspera()
+    await esperarVagas()
+    removerMelhorEsforco(dirEspera)
     if (vagaTeto === null) {
       if (sinal) return medir(128 + (constants.signals[sinal] ?? 0))
       avisar({ codigo: 'ocupada', fila: vagaFila ? TETO : chaveDe(atual) })
@@ -388,7 +375,7 @@ export async function rodarNaFila(o: OpcoesRodar): Promise<number> {
   } finally {
     for (const l of limpezas) l()
     listando?.kill()
-    apagarEspera()
+    removerMelhorEsforco(dirEspera)
     if (vagaTeto !== null) soltarVaga(baseTeto, vagaTeto)
     soltarDaFila()
     process.off('SIGINT', aoSinal)

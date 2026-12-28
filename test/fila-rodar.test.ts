@@ -11,7 +11,7 @@ import { type EventoFila, rodarNaFila } from '../src/core/fila/rodar.ts'
 import { listarTestes, soltarVaga } from '../src/core/fila/travas.ts'
 import { paths } from '../src/core/paths.ts'
 import type { ConfigFila } from '../src/core/tipos.ts'
-import { type InfoTrava, publicar } from '../src/core/trava.ts'
+import { type InfoTrava, publicar, retirar } from '../src/core/trava.ts'
 import { arquivos, pidMorto, tmp } from './fila-util.ts'
 import { envCasa } from './helpers/casa.ts'
 
@@ -1314,12 +1314,12 @@ test('histórico grava as vagas do modo vigente ao lançar', async () => {
 })
 
 /** Sobe `fila-filho.ts` (config lida de `arquivo` a cada volta); `solta` segura o teste até o arquivo existir. */
-function subirFilho(home: string, dir: string, log: string, arquivo: string, solta = '') {
+function subirFilho(home: string, dir: string, log: string, arquivo: string, solta = '', env: Record<string, string> = {}) {
   return new Promise<number>((res, rej) => {
     const c = spawn(
       process.execPath,
       ['--experimental-strip-types', '--no-warnings', join(import.meta.dirname, 'fila-filho.ts'), home, dir, log, arquivo],
-      { stdio: 'inherit', env: { ...envCasa(home), SOLTA: solta } },
+      { stdio: 'inherit', env: { ...envCasa(home), SOLTA: solta, ...env } },
     )
     c.on('error', rej)
     c.on('close', code => res(code ?? -1))
@@ -1401,6 +1401,213 @@ test('processos reais: dois esperando o teto em filas de projeto trocam para glo
     gravar(noModo('global', 1, { teto: 2 }))
   } finally {
     soltarVaga(join(p.fila, '_teto'), 1)
+    await Promise.all(filhos)
+  }
+  assert.deepEqual(await Promise.all(filhos), [0, 0])
+  assert.equal(readFileSync(registro, 'utf8'), 'in\nout\n'.repeat(2))
+})
+
+test('teto 4 → 1 com as quatro vagas ocupadas: o próximo espera até não sobrar nenhuma', async () => {
+  const p = paths(tmp())
+  const eu = projetoTeste()
+  for (const v of [1, 2, 3, 4]) outro(p, '_teto', 'x', 'geral', v)
+  let voltas = 0
+  const r = await comConfigViva(p, eu.dir, noModo('global', 1, { teto: 4 }), (v, mudar) => {
+    voltas = v
+    if (v === 1) mudar(noModo('global', 1, { teto: 1 }))
+    if (v < 2 || v > 5) return
+    // Sai um por volta, a partir da vaga 1; nenhuma é retomada enquanto sobrar alguém.
+    const ficam = [1, 2, 3, 4].slice(v - 2).map(n => `_teto/${n}`)
+    assert.deepEqual(vagasPresas(p), [...ficam, 'global/1'])
+    soltarVaga(join(p.fila, '_teto'), v - 1)
+  })
+  assert.equal(r.code, 0)
+  assert.equal(voltas, 5)
+})
+
+test('teto cheio só por uma vaga acima dele: não toma a vaga nem lê a RAM', async () => {
+  const p = paths(tmp())
+  outro(p, '_teto', 'x', 'geral', 3)
+  let leituras = 0
+  const r = await comConfigViva(p, tmp(), noModo('global', 1, { teto: 1, ramMinGb: 4, esperaMaxS: 2 }), () => {}, {
+    ramLivre: async () => {
+      leituras++
+      return 100
+    },
+  })
+  assert.equal([r.code, leituras].join(), '75,0')
+})
+
+test('teto cheio na hora da leitura da RAM e vaga abrindo logo depois: sem leitura não lança', async () => {
+  const p = paths(tmp())
+  const eu = projetoTeste()
+  ocupar(p.fila, '_teto', 1, pidMorto(), { filho: FILHO })
+  let consultas = 0
+  // Vivo até a primeira consulta feita já com a vaga da fila tomada; daí em diante a vaga do teto está aberta.
+  const orfao = () => !existsSync(join(p.fila, 'global', '1')) || ++consultas === 1
+  const c = noModo('global', 1, { teto: 1, ramMinGb: 4, esperaMaxS: 2 })
+  const r = await comConfigViva(p, eu.dir, c, () => {}, { orfao, ramLivre: async () => 1 })
+  assert.equal(r.code, 75)
+  assert.ok(r.eventos.includes('aguardando_ram'))
+})
+
+test('o registro de espera mantém o início quando a fila abre, com ou sem troca, e o teto está cheio', async () => {
+  for (const troca of [true, false]) {
+    const p = paths(tmp())
+    const eu = projetoTeste()
+    const fila = eu.chave('projeto')
+    outro(p, fila, eu.nome, eu.recurso)
+    outro(p, '_teto', 'x', 'geral')
+    const inicios = new Set<number>()
+    const r = await comConfigViva(p, eu.dir, noModo('projeto', 1, { teto: 1 }), (v, mudar) => {
+      inicios.add(minhaEspera(p).inicio)
+      if (v === 2 && troca) mudar(noModo('global', 2, { teto: 1 }))
+      if (v === 2 && !troca) soltarVaga(join(p.fila, fila), 1)
+      if (v === 4) soltarVaga(join(p.fila, '_teto'), 1)
+    })
+    assert.equal(r.code, 0, `troca ${troca}`)
+    assert.equal(inicios.size, 1, `troca ${troca}`)
+  }
+})
+
+/** Trava da decisão de contar e publicar vaga. */
+const decisao = (p: ReturnType<typeof paths>) => join(p.fila, '.decisao')
+const ocultas = (p: ReturnType<typeof paths>) => readdirSync(p.fila).filter(n => n.startsWith('.'))
+const fases = ['fila', 'teto'] as const
+
+/** Segura a trava da decisão por um processo vivo quando a volta da fase começa (1º aquecimento é o da entrada). */
+function naFase(fase: (typeof fases)[number], fazer: () => void) {
+  let chamadas = 0
+  return async () => {
+    if (++chamadas === (fase === 'fila' ? 2 : 3)) fazer()
+  }
+}
+
+test('trava da decisão de dono morto é recuperada', async () => {
+  const p = paths(tmp())
+  assert.ok(publicar(decisao(p), { pid: pidMorto() }))
+  const r = await comConfigViva(p, tmp(), noModo('global'), () => {})
+  assert.equal(r.code, 0)
+  assert.deepEqual(ocultas(p), [])
+})
+
+test('trava da decisão ocupada além do limite: não toma vaga e tenta na volta seguinte (fila e teto)', async () => {
+  for (const fase of fases) {
+    const p = paths(tmp())
+    const eu = projetoTeste()
+    const segurar = () => assert.ok(publicar(decisao(p), { pid: process.ppid }))
+    if (fase === 'fila') segurar()
+    else outro(p, '_teto', 'x', 'geral')
+    const presas: string[][] = []
+    const r = await comConfigViva(p, eu.dir, noModo('global', 1, { teto: 1 }), v => {
+      presas.push(vagasPresas(p))
+      if (fase === 'teto' && v === 1) {
+        segurar()
+        soltarVaga(join(p.fila, '_teto'), 1)
+      }
+      if (v === (fase === 'fila' ? 2 : 3)) retirar(decisao(p))
+    })
+    assert.equal(r.code, 0, fase)
+    assert.deepEqual(presas, fase === 'fila' ? [[], []] : [['_teto/1', 'global/1'], ['global/1'], ['global/1']], fase)
+    assert.deepEqual(ocultas(p), [], fase)
+  }
+})
+
+test('SIGINT ou SIGTERM enquanto a decisão espera a trava: nada sobra (fila e teto)', async () => {
+  for (const [sinal, codigo] of [
+    ['SIGINT', 130],
+    ['SIGTERM', 143],
+  ] as const) {
+    for (const fase of fases) {
+      const p = paths(tmp())
+      const eu = projetoTeste()
+      outro(p, '_teto', 'x', 'geral')
+      const aquecer = naFase(fase, () => {
+        assert.ok(publicar(decisao(p), { pid: process.ppid }))
+        // A trava abre junto com o sinal: a decisão tem de conferi-lo antes de publicar.
+        setTimeout(() => {
+          soltarVaga(join(p.fila, '_teto'), 1)
+          process.emit(sinal, sinal)
+          retirar(decisao(p))
+        }, 100)
+      })
+      const r = await comConfigViva(p, eu.dir, noModo('global', 1, { teto: 1 }), () => {}, { aquecer })
+      assert.equal(r.code, codigo, `${sinal} ${fase}`)
+      assert.deepEqual(vagasPresas(p), [], `${sinal} ${fase}`)
+      assert.deepEqual(esperas(p), [], `${sinal} ${fase}`)
+      assert.deepEqual(ocultas(p), [], `${sinal} ${fase}`)
+    }
+  }
+})
+
+test('prazo estourado com a trava da decisão ocupada: 75 sem vaga nem espera (fila e teto)', async () => {
+  for (const fase of fases) {
+    const p = paths(tmp())
+    const eu = projetoTeste()
+    outro(p, '_teto', 'x', 'geral')
+    const aquecer = naFase(fase, () => {
+      assert.ok(publicar(decisao(p), { pid: process.ppid }))
+      soltarVaga(join(p.fila, '_teto'), 1)
+    })
+    const r = await comConfigViva(p, eu.dir, noModo('global', 1, { teto: 1, esperaMaxS: 1 }), () => {}, { aquecer })
+    assert.equal(r.code, 75, fase)
+    assert.equal(r.eventos.at(-2), fase === 'fila' ? 'ocupada global' : 'ocupada _teto', fase)
+    assert.deepEqual(vagasPresas(p), [], fase)
+    assert.deepEqual(esperas(p), [], fase)
+    assert.deepEqual(ocultas(p), ['.decisao'], 'só a trava do outro')
+  }
+})
+
+const leituras = (arquivo: string) => (existsSync(`${arquivo}.leituras`) ? readFileSync(`${arquivo}.leituras`, 'utf8').length : 0)
+const pausa = (ms: number) => new Promise(r => setTimeout(r, ms))
+
+// `lidas`: leitura da config em que o primeiro já está com o limite antigo na mão, ainda sem publicar no `alvo`.
+for (const { nome, alvo, antes, depois, lidas } of [
+  { nome: 'teto 2 → 1', alvo: '_teto/', antes: noModo('projeto', 1, { teto: 2 }), depois: noModo('projeto', 1, { teto: 1 }), lidas: 4 },
+  { nome: 'vagas da fila 2 → 1', alvo: 'global/', antes: noModo('global', 2), depois: noModo('global', 1), lidas: 2 },
+]) {
+  test(`processos reais: ${nome} entre a leitura de um e a do outro nunca passa do limite novo`, async () => {
+    const home = tmp()
+    const p = paths(home)
+    const registro = join(arquivos(tmp(), { 'log.txt': '' }), 'log.txt')
+    const arquivo = join(tmp(), 'fila.json')
+    const solta = join(tmp(), 'solta')
+    gravarAtomico(arquivo, JSON.stringify(antes))
+    const a = projetoTeste('proj-a', 'a_testing')
+    const b = projetoTeste('proj-b', 'b_testing')
+    const filhos = [subirFilho(home, a.dir, registro, arquivo, solta, { ATRASO: '1500' })]
+    try {
+      await ate(() => leituras(arquivo) >= lidas || vagasPresas(p).some(f => f.startsWith(alvo)))
+      gravarAtomico(arquivo, JSON.stringify(depois))
+      filhos.push(subirFilho(home, b.dir, registro, arquivo, solta))
+      await ate(() => readFileSync(registro, 'utf8') !== '')
+      await pausa(2000)
+      assert.equal(readFileSync(registro, 'utf8'), 'in\n')
+    } finally {
+      writeFileSync(solta, '')
+      await Promise.all(filhos)
+    }
+    assert.deepEqual(await Promise.all(filhos), [0, 0])
+    assert.equal(readFileSync(registro, 'utf8'), 'in\nout\n'.repeat(2))
+  })
+}
+
+test('processos reais: dois juntos com RAM para um só, um lança e o outro espera', async () => {
+  const home = tmp()
+  const registro = join(arquivos(tmp(), { 'log.txt': '' }), 'log.txt')
+  const arquivo = join(tmp(), 'fila.json')
+  const solta = join(tmp(), 'solta')
+  gravarAtomico(arquivo, JSON.stringify(noModo('projeto', 1, { teto: 3, ramMinGb: 4 })))
+  // 6 GB livres cobrem um teste; o segundo tem de descontar o primeiro: 6 - 4 < 4.
+  const filhos = ['a', 'b'].map(n =>
+    subirFilho(home, projetoTeste(`proj-${n}`, `${n}_testing`).dir, registro, arquivo, solta, { ATRASO: '1000', RAM: '6' }),
+  )
+  try {
+    await ate(() => readFileSync(registro, 'utf8') !== '')
+    await pausa(3000)
+    assert.equal(readFileSync(registro, 'utf8'), 'in\n')
+  } finally {
+    writeFileSync(solta, '')
     await Promise.all(filhos)
   }
   assert.deepEqual(await Promise.all(filhos), [0, 0])

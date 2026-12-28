@@ -57,45 +57,33 @@ export function tomarVaga(
   return null
 }
 
-/**
- * Testes vivos que gastam vaga na fila `chave`: os índices ocupados na pasta dela e quantos, travados em outra, são dela pelo
- * `chaveDe` (modo atual). `minha` fica de fora.
- */
+/** Travas vivas de `base`, em qualquer índice: o limite pode ter baixado com índices altos ocupados. */
+export function vivas(
+  base: string,
+  vivo: (pid: number) => boolean = vivoPadrao,
+  orfao: (f: Filho) => boolean = orfaoEmCache,
+): Partial<InfoTrava>[] {
+  return pastas(base).flatMap(v => {
+    const info = lerInfo(join(base, v))
+    return info && travaViva(info, vivo, orfao) ? [info] : []
+  })
+}
+
+/** Testes vivos que gastam vaga na fila `chave`: os da pasta dela e os travados em outra que são dela pelo `chaveDe` (modo atual). */
 export function ocupantes(
   p: Paths,
   chave: string,
   chaveDe: (info: Partial<InfoTrava>) => string,
-  minha: string | null,
   vivo: (pid: number) => boolean = vivoPadrao,
   orfao: (f: Filho) => boolean = orfaoEmCache,
-): { indices: number[]; deFora: number } {
-  const indices: number[] = []
-  let deFora = 0
+): number {
+  let n = 0
   for (const fila of pastas(p.fila)) {
     if (fila === TETO) continue
-    for (const v of pastas(join(p.fila, fila))) {
-      const dir = join(p.fila, fila, v)
-      const info = dir === minha ? null : lerInfo(dir)
-      if (!info || !travaViva(info, vivo, orfao)) continue
-      if (fila === chave) indices.push(Number(v))
-      else if (chaveDe(info) === chave) deFora++
-    }
+    const travas = vivas(join(p.fila, fila), vivo, orfao)
+    n += fila === chave ? travas.length : travas.filter(i => chaveDe(i) === chave).length
   }
-  return { indices, deFora }
-}
-
-/** Há vaga em 1..n de `base` sem dono vivo? Só olha, não toma. */
-export function temVagaLivre(
-  base: string,
-  n: number,
-  vivo: (pid: number) => boolean = vivoPadrao,
-  orfao: (f: Filho) => boolean = orfaoEmCache,
-): boolean {
-  for (let i = 1; i <= n; i++) {
-    const info = lerInfo(join(base, String(i)))
-    if (!info || !travaViva(info, vivo, orfao)) return true
-  }
-  return false
+  return n
 }
 
 /** Testes da máquina que seguraram o teto há menos de `janelaMs`: ainda crescendo, a RAM livre não os reflete. */
@@ -106,15 +94,8 @@ export function iniciadosRecentes(
   vivo: (pid: number) => boolean = vivoPadrao,
   orfao: (f: Filho) => boolean = orfaoEmCache,
 ): number {
-  const base = join(p.fila, TETO)
-  let n = 0
-  for (const v of pastas(base)) {
-    const info = lerInfo(join(base, v))
-    // Sem `filho` o teste acabou de pegar o teto e está prestes a lançar.
-    const inicio = info?.filho?.inicio ?? info?.inicio
-    if (info && inicio !== undefined && agora - inicio < janelaMs && travaViva(info, vivo, orfao)) n++
-  }
-  return n
+  // Sem `filho` o teste acabou de pegar o teto e está prestes a lançar.
+  return vivas(join(p.fila, TETO), vivo, orfao).filter(i => agora - (i.filho?.inicio ?? i.inicio ?? 0) < janelaMs).length
 }
 
 export function soltarVaga(base: string, vaga: number): void {
