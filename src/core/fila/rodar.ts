@@ -5,7 +5,7 @@ import { lancar, separarAtribuicoes } from '../executavel.ts'
 import type { Paths } from '../paths.ts'
 import { ramLivreGb } from '../pool/memoria.ts'
 import type { ConfigFila, OrcaCli } from '../tipos.ts'
-import { anotar, comTrava, esperar, type InfoTrava, publicar, removerMelhorEsforco, TravaOcupada, vivoPadrao } from '../trava.ts'
+import { anotar, comTrava, esperar, type InfoTrava, lerInfo, publicar, removerMelhorEsforco, TravaOcupada, vivoPadrao } from '../trava.ts'
 import { detectarExecutor, type Executor } from './executores.ts'
 import { registrarMedida } from './historico.ts'
 import { contarListagem, planoDeListagem } from './listagem.ts'
@@ -170,8 +170,23 @@ export async function rodarNaFila(o: OpcoesRodar): Promise<number> {
   let vagaFila = null as { chave: string; base: string; vaga: number } | null
   let vagaTeto = null as number | null
 
+  /** Vagas devolvidas cuja pasta não saiu: têm o pid deste processo e contariam contra ele. */
+  const presas: { base: string; vaga: number }[] = []
+
+  const devolver = ({ base, vaga }: { base: string; vaga: number }) => {
+    if (!soltarVaga(base, vaga)) presas.push({ base, vaga })
+  }
+
+  const insistir = () => {
+    for (const v of presas.splice(0)) {
+      const dono = lerInfo(join(v.base, String(v.vaga)))?.pid
+      // Com o pid de outro, a minha já saiu.
+      if (dono === undefined || dono === process.pid) devolver(v)
+    }
+  }
+
   const soltarDaFila = () => {
-    if (vagaFila) soltarVaga(vagaFila.base, vagaFila.vaga)
+    if (vagaFila) devolver(vagaFila)
     vagaFila = null
   }
 
@@ -179,8 +194,11 @@ export async function rodarNaFila(o: OpcoesRodar): Promise<number> {
   function publicarVaga(base: string, n: number, fila: string, minha: () => boolean): number | null {
     if (!minha()) return null
     const vaga = tomarVaga(base, n, info(fila), vivoPadrao, o.orfao)
+    // Presa que ficou vazia e foi retomada volta a ser vaga em uso: não se tenta mais apagar.
+    const retomada = presas.findIndex(v => v.base === base && v.vaga === vaga)
+    if (retomada >= 0) presas.splice(retomada, 1)
     if (vaga === null || minha()) return vaga
-    soltarVaga(base, vaga)
+    devolver({ base, vaga })
     return null
   }
 
@@ -226,6 +244,8 @@ export async function rodarNaFila(o: OpcoesRodar): Promise<number> {
     let avisouRam = false
     while (vagaTeto === null) {
       await aquecer()
+      // Fora da trava da decisão: no Windows cada tentativa pode levar ~0,75 s.
+      insistir()
       const ram = vagaFila ? await medirRam() : null
       const tinha = vagaFila
       let falta: ReturnType<typeof decidir> = null
@@ -390,8 +410,9 @@ export async function rodarNaFila(o: OpcoesRodar): Promise<number> {
     for (const l of limpezas) l()
     listando?.kill()
     removerMelhorEsforco(dirEspera)
-    if (vagaTeto !== null) soltarVaga(baseTeto, vagaTeto)
+    if (vagaTeto !== null) devolver({ base: baseTeto, vaga: vagaTeto })
     soltarDaFila()
+    insistir()
     process.off('SIGINT', aoSinal)
     process.off('SIGTERM', aoSinal)
   }

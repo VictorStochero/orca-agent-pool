@@ -152,8 +152,11 @@ export const emUso = (dir: string): boolean => idadeMs(dir) !== null && !parada(
  */
 function retirarSe(dir: string, esperado: (info: Partial<InfoTrava> | null) => boolean): void {
   const retirando = join(dirname(dir), `.retirando-${basename(dir)}`)
+  // `retirar` e não `removerMelhorEsforco`: morrer no meio não pode deixar a sobra sem o pid.
   if (!publicar(retirando, { pid: process.pid })) {
-    if (parada(retirando, RETIRADA_VELHA_MS)) removerMelhorEsforco(retirando)
+    const dono = lerInfo(retirando)?.pid
+    // A de quem morreu sai já: quem solta desiste antes do prazo dela.
+    if ((dono !== undefined && !vivoPadrao(dono)) || parada(retirando, RETIRADA_VELHA_MS)) retirar(retirando)
     return
   }
   try {
@@ -161,7 +164,7 @@ function retirarSe(dir: string, esperado: (info: Partial<InfoTrava> | null) => b
     if (info === null && !parada(dir, RETIRADA_VELHA_MS)) return
     if (esperado(info)) retirar(dir)
   } finally {
-    removerMelhorEsforco(retirando)
+    retirar(retirando)
   }
 }
 

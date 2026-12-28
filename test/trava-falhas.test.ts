@@ -1,15 +1,16 @@
 // Como as travas entre processos falham: decisão da fila, gravação da config e reserva de agentes.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { test } from 'node:test'
+import fs, { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+import { basename, dirname, join } from 'node:path'
+import { type TestContext, test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { atualizarConfig, carregar } from '../src/core/config.ts'
 import { aplicar } from '../src/core/config-chaves.ts'
 import { type OpcoesRodar, rodarNaFila } from '../src/core/fila/rodar.ts'
 import { paths } from '../src/core/paths.ts'
-import { pegar } from '../src/core/pool/vagas.ts'
+import { pegar, recuperar } from '../src/core/pool/vagas.ts'
 import type { ConfigFila } from '../src/core/tipos.ts'
 import {
   adquirir,
@@ -265,11 +266,14 @@ test('pool de agentes: quem perde a trava entre conferir e reservar desfaz a res
   assert.equal(lerInfo(dir)?.marca, 'outro')
 })
 
-test('vários processos recuperando a mesma trava velha: um de cada vez', async () => {
-  const dir = join(tmp(), 'lock')
+/** Seis processos sobre uma trava velha, com ou sem a sobra de uma retirada de processo morto. */
+async function seisProcessos(comSobra: boolean) {
+  const base = tmp()
+  const dir = join(base, 'lock')
   const log = join(tmp(), 'log')
   writeFileSync(log, '')
   alheia(dir, 40)
+  if (comSobra) assert.ok(publicar(join(base, '.retirando-lock'), { pid: pidMorto() }))
   const modulo = pathToFileURL(join(import.meta.dirname, '../src/core/trava.ts')).href
   const filho = `const { comTrava, esperar } = await import(${JSON.stringify(modulo)})
 const { appendFileSync } = await import('node:fs')
@@ -279,6 +283,12 @@ await comTrava(${JSON.stringify(dir)}, 20000, async () => { marcar('in\\n'); awa
   const subir = () => new Promise(res => spawn(process.execPath, args, { stdio: 'inherit' }).on('close', res))
   assert.deepEqual(await Promise.all(Array.from({ length: 6 }, subir)), [0, 0, 0, 0, 0, 0])
   assert.equal(readFileSync(log, 'utf8'), 'in\nout\n'.repeat(6))
+}
+
+test('vários processos recuperando a mesma trava velha: um de cada vez', () => seisProcessos(false))
+
+test('vários processos com a sobra de retirada de um morto: um de cada vez (3 rodadas)', async () => {
+  for (let i = 0; i < 3; i++) await seisProcessos(true)
 })
 
 test('o mesmo processo que readquiriu: a soltura antiga não apaga a aquisição nova', async () => {
@@ -378,4 +388,214 @@ test('relógio no futuro não prende info.json ilegível nem sobra de retirada',
 
 test('pasta que sumiu não está em uso', () => {
   assert.equal(emUso(join(tmp(), 'sumiu')), false)
+})
+
+const sobraDe = (dir: string) => join(dirname(dir), `.retirando-${basename(dir)}`)
+
+for (const { nome, montar } of travas) {
+  test(`${nome}: sobra de retirada de processo morto não impede soltar`, async () => {
+    const { dir, usar } = montar()
+    assert.ok(publicar(sobraDe(dir), { pid: pidMorto() }))
+    assert.equal(await usar(), 'entrou')
+    assert.deepEqual([existsSync(dir), existsSync(sobraDe(dir))], [false, false])
+  })
+
+  test(`${nome}: sobra de retirada de processo vivo é respeitada`, async () => {
+    const { dir, usar } = montar()
+    assert.ok(publicar(sobraDe(dir), { pid: process.ppid }))
+    await usar()
+    assert.deepEqual([existsSync(dir), existsSync(sobraDe(dir))], [true, true])
+  })
+}
+
+test('trava de dono morto com sobra de retirada de morto: recuperada sem esperar os 5 s', async () => {
+  const dir = join(tmp(), 'lock')
+  alheia(dir, 0, pidMorto())
+  assert.ok(publicar(sobraDe(dir), { pid: pidMorto() }))
+  assert.equal(await adquirir(dir, 1000), true)
+})
+
+/** Troca uma função de `node:fs` também nos imports nomeados já feitos, até o fim do teste. */
+function trocarFs<K extends 'readFileSync' | 'renameSync' | 'rmSync' | 'writeFileSync'>(
+  t: TestContext,
+  nome: K,
+  nova: (original: (typeof fs)[K]) => (...args: never[]) => unknown,
+) {
+  const troca = t.mock.method(fs, nome, nova(fs[nome]) as (typeof fs)[K])
+  syncBuiltinESMExports()
+  t.after(() => {
+    troca.mock.restore()
+    syncBuiltinESMExports()
+  })
+}
+
+const preso = () => Object.assign(new Error('preso'), { code: 'EPERM' })
+
+/**
+ * As `vezes` primeiras tentativas de tirar `dir` falham (rename e remoção no lugar), como um arquivo preso no Windows.
+ * `aoFalhar` roda no meio da falha. Devolve quantas tentativas houve.
+ */
+function prender(t: TestContext, dir: string, vezes = Number.POSITIVE_INFINITY, aoFalhar = () => {}) {
+  let tentativas = 0
+  trocarFs(t, 'renameSync', original => (de: string, para: string) => {
+    if (de === dir && ++tentativas <= vezes) throw preso()
+    return original(de, para)
+  })
+  trocarFs(t, 'rmSync', original => (alvo: string, opcoes: object) => {
+    if (alvo !== dir || tentativas > vezes) return original(alvo, opcoes)
+    aoFalhar()
+    throw preso()
+  })
+  return () => tentativas
+}
+
+test('pool de agentes: leitura que falha uma vez depois de publicar a reserva nunca dá ok sem reserva', async t => {
+  const p = paths(tmp())
+  const trava = join(p.vagas, '.maquina', 'info.json')
+  let publicada = false
+  trocarFs(t, 'renameSync', original => (de: string, para: string) => {
+    original(de, para)
+    if (para.endsWith('a.lock1')) publicada = true
+  })
+  trocarFs(t, 'readFileSync', original => (arquivo: string, opcoes: BufferEncoding) => {
+    if (publicada && arquivo === trava) {
+      publicada = false
+      throw preso()
+    }
+    return original(arquivo, opcoes)
+  })
+  const r = await pegar(p, cfg([conta('a')]), 'a', 'ctx_1')
+  assert.deepEqual([r, readdirSync(p.vagas).filter(n => /\.lock\d+$/.test(n))], ['cheio', []])
+})
+
+/** O que uma remoção pela metade deixa: a pasta da reserva sem o `dispatch`, ou com um que não dá o dono. */
+function reserva(p: ReturnType<typeof paths>, s: number, dispatch?: 'vazio' | 'ilegível') {
+  const dir = join(p.vagas, 'a.lock1')
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'desde'), '1')
+  // Pasta no lugar do arquivo: a leitura falha e o arquivo existe.
+  if (dispatch === 'ilegível') mkdirSync(join(dir, 'dispatch'))
+  if (dispatch === 'vazio') writeFileSync(join(dir, 'dispatch'), '')
+  envelhecer(dir, s)
+  return dir
+}
+
+const uma = cfg([conta('a', { vagas: 1 })])
+
+test('pool de agentes: reserva velha sem dispatch não ocupa vaga e é removida', async () => {
+  const p = paths(tmp())
+  reserva(p, 60)
+  assert.equal(await pegar(p, uma, 'a', 'ctx_1'), 'ok')
+
+  const q = paths(tmp())
+  const dir = reserva(q, 60)
+  assert.equal(await recuperar(q, async () => false), 1)
+  assert.equal(existsSync(dir), false)
+})
+
+test('pool de agentes: reserva sem dispatch recém-mexida, ou com dispatch que não dá o dono, fica', async () => {
+  for (const [s, dispatch] of [
+    [0, undefined],
+    [60, 'vazio'],
+    [60, 'ilegível'],
+  ] as const) {
+    const p = paths(tmp())
+    const dir = reserva(p, s, dispatch)
+    assert.equal(await pegar(p, uma, 'a', 'ctx_1'), 'cheio', `${s} ${dispatch}`)
+    assert.equal(await recuperar(p, async () => false), 0)
+    assert.equal(existsSync(dir), true)
+  }
+})
+
+test('fila, limite 1: a devolução que falha uma vez é tentada de novo, sem esperar por si', async t => {
+  const p = paths(tmp())
+  const tentativas = prender(t, join(p.fila, 'global', '1'), 1)
+  let leituras = 0
+  // O modo muda (devolve a vaga global) e volta.
+  const code = await naFila(p, { lerConfig: () => (++leituras === 2 ? { ...fila, modo: 'projeto' } : fila) })
+  assert.equal(code, 0)
+  assert.ok(tentativas() >= 2)
+  assert.deepEqual([...pastas(join(p.fila, 'global')), ...pastas(join(p.fila, '_teto'))], [])
+})
+
+/** Roda na fila com relógio virtual, perdendo a trava da decisão entre conferir e publicar a vaga de número `alvo`. */
+function perdendo(p: ReturnType<typeof paths>, alvo: number) {
+  const trava = join(p.fila, '.decisao')
+  let agora = 0
+  let publicacoes = 0
+  return naFila(p, {
+    agora: () => {
+      if (existsSync(trava) && ++publicacoes === alvo) tomar(trava)
+      return agora
+    },
+    dormir: async ms => {
+      agora += ms
+      if (lerInfo(trava)?.marca === 'outro') retirar(trava)
+    },
+  })
+}
+
+for (const [nome, pasta, alvo] of [
+  ['fila', 'global', 1],
+  ['teto', '_teto', 2],
+] as const) {
+  test(`${nome}, limite 1: o desfazer que falha uma vez é tentado de novo`, async t => {
+    const p = paths(tmp())
+    const tentativas = prender(t, join(p.fila, pasta, '1'), 1)
+    assert.equal(await perdendo(p, alvo), 0)
+    assert.ok(tentativas() >= 2)
+    assert.deepEqual([...pastas(join(p.fila, 'global')), ...pastas(join(p.fila, '_teto'))], [])
+  })
+
+  test(`${nome}, limite 1: remoção que sempre falha acaba na espera, tentando até lá`, async t => {
+    const p = paths(tmp())
+    const tentativas = prender(t, join(p.fila, pasta, '1'))
+    assert.equal(await perdendo(p, alvo), 75)
+    assert.ok(tentativas() > 5, `tentativas: ${tentativas()}`)
+  })
+}
+
+test('saída: a devolução que falha no fim é tentada mais uma vez', async t => {
+  const p = paths(tmp())
+  const tentativas = prender(t, join(p.fila, 'global', '1'), 1)
+  assert.equal(await naFila(p), 0)
+  assert.equal(tentativas(), 2)
+  assert.deepEqual(pastas(join(p.fila, 'global')), [])
+})
+
+test('devolução que falha sempre, com folga no limite, não impede tomar outra vaga', async t => {
+  const p = paths(tmp())
+  const tentativas = prender(t, join(p.fila, 'global', '1'))
+  let leituras = 0
+  // O modo muda de global para projeto (2 por projeto: a sobra conta, mas cabe mais uma) e fica.
+  const code = await naFila(p, {
+    lerConfig: () => (++leituras === 1 ? fila : { ...fila, modo: 'projeto', vagasPorProjeto: 2 }),
+  })
+  assert.equal(code, 0)
+  assert.ok(tentativas() >= 2)
+})
+
+// No Windows o rename não cai sobre pasta vazia: o índice não é retomado.
+test('índice retomado depois de devolução pela metade não é apagado pela nova tentativa', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const p = paths(tmp())
+  const dir = join(p.fila, 'global', '1')
+  // Duas tentativas falham depois de apagar o info.json: a pasta fica vazia e o rename da publicação cai sobre ela.
+  prender(t, dir, 2, () => fs.rmSync(join(dir, 'info.json'), { force: true }))
+  let leituras = 0
+  const code = await naFila(p, {
+    comando: [process.execPath, '-e', `process.exit(require('fs').existsSync(${JSON.stringify(join(dir, 'info.json'))}) ? 0 : 1)`],
+    lerConfig: () => ({ ...fila, vagas: 2, modo: ++leituras === 2 ? 'projeto' : 'global' }),
+  })
+  assert.equal(code, 0, 'o teste roda com a vaga retomada em disco')
+})
+
+test('devolução pela metade com o índice já de outro: a nova tentativa não apaga a vaga dele', async t => {
+  const p = paths(tmp())
+  const dir = join(p.fila, 'global', '1')
+  // Na primeira falha a vaga já é de outro processo vivo.
+  prender(t, dir, 1, () => writeFileSync(join(dir, 'info.json'), JSON.stringify({ ...lerInfo(dir), pid: process.ppid })))
+  assert.equal(await naFila(p), 0)
+  assert.equal(lerInfo(dir)?.pid, process.ppid)
 })

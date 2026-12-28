@@ -1,11 +1,11 @@
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { gravarAtomico } from '../atomico.ts'
 import { pastaDaConta } from '../medidas/claude.ts'
 import type { Paths } from '../paths.ts'
 import { agentesVivos } from '../sessoes.ts'
 import type { Config, OrcaCli } from '../tipos.ts'
-import { comTrava, publicarArquivos, removerMelhorEsforco, TravaOcupada } from '../trava.ts'
+import { comTrava, emUso, publicarArquivos, retirar, TravaOcupada } from '../trava.ts'
 
 /** Reserva provisória (`res-<tag>`) vive 10 min; depois qualquer leitura a considera livre. */
 export const TTL_RESERVA_MS = 600_000
@@ -53,6 +53,8 @@ export function lerVagas(p: Paths): Vaga[] {
 }
 
 function expirada(v: Vaga, agora: number): boolean {
+  // Sem o arquivo `dispatch` é sobra de remoção pela metade, que ninguém mais soltaria; ilegível ou recente fica.
+  if (!v.dono && !existsSync(join(v.dir, 'dispatch')) && !emUso(v.dir)) return true
   // desde ilegível conserva a vaga
   return v.dono.startsWith('res-') && Number.isFinite(v.desde) && agora - v.desde > TTL_RESERVA_MS
 }
@@ -112,7 +114,8 @@ export function temReservaViva(p: Paths, agora = Date.now()): boolean {
 /** Confere a cada vaga: a remoção é por caminho, que outro pode ter reusado se a trava já não é desta. */
 function remover(v: Vaga, minha: () => boolean): void {
   conferir(minha)
-  removerMelhorEsforco(v.dir)
+  // Por rename: morrer no meio não deixa a pasta sem `dispatch`, que contaria para sempre.
+  retirar(v.dir)
 }
 
 /**
@@ -156,10 +159,10 @@ export async function pegar(
         const reserva = { dispatch: dono, desde: String(agora) }
         conferir(minha)
         if (!publicarArquivos(dir, reserva)) continue
-        // Perdida entre conferir e publicar: desfaz.
-        if (!minha()) removerMelhorEsforco(dir)
-        conferir(minha)
-        return 'ok'
+        // Uma leitura só: perdida a trava entre conferir e publicar, ou sem como saber, desfaz.
+        if (minha()) return 'ok'
+        retirar(dir)
+        throw new TravaOcupada()
       }
       return 'cheio'
     })

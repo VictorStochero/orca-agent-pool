@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Paths } from '../paths.ts'
 import {
@@ -112,8 +113,11 @@ export function iniciadosRecentes(
   return travas.filter(i => i.pid === undefined || agora - (i.filho?.inicio ?? i.inicio ?? 0) < janelaMs).length
 }
 
-export function soltarVaga(base: string, vaga: number): void {
-  retirar(join(base, String(vaga)))
+/** Falso se a pasta da vaga continua em disco (arquivo preso): quem chama tenta de novo. */
+export function soltarVaga(base: string, vaga: number): boolean {
+  const dir = join(base, String(vaga))
+  retirar(dir)
+  return !existsSync(dir)
 }
 
 /** Apaga registros de espera de processos que morreram. */
