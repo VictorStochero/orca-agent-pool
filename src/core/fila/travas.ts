@@ -57,6 +57,33 @@ export function tomarVaga(
   return null
 }
 
+/**
+ * Testes vivos que gastam vaga na fila `chave`: os índices ocupados na pasta dela e quantos, travados em outra, são dela pelo
+ * `chaveDe` (modo atual). `minha` fica de fora.
+ */
+export function ocupantes(
+  p: Paths,
+  chave: string,
+  chaveDe: (info: Partial<InfoTrava>) => string,
+  minha: string | null,
+  vivo: (pid: number) => boolean = vivoPadrao,
+  orfao: (f: Filho) => boolean = orfaoEmCache,
+): { indices: number[]; deFora: number } {
+  const indices: number[] = []
+  let deFora = 0
+  for (const fila of pastas(p.fila)) {
+    if (fila === TETO) continue
+    for (const v of pastas(join(p.fila, fila))) {
+      const dir = join(p.fila, fila, v)
+      const info = dir === minha ? null : lerInfo(dir)
+      if (!info || !travaViva(info, vivo, orfao)) continue
+      if (fila === chave) indices.push(Number(v))
+      else if (chaveDe(info) === chave) deFora++
+    }
+  }
+  return { indices, deFora }
+}
+
 /** Há vaga em 1..n de `base` sem dono vivo? Só olha, não toma. */
 export function temVagaLivre(
   base: string,

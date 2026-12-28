@@ -13,7 +13,7 @@ import { aquecerOrfaos } from './orfao.ts'
 import { comLimpezaDeBancos, limitarProcessos } from './processos.ts'
 import { chaveFila, detectarRecurso, nomeProjeto } from './recurso.ts'
 import { acompanharSaida } from './saida.ts'
-import { iniciadosRecentes, limparTravasMortas, soltarVaga, TETO, temVagaLivre, tomarVaga } from './travas.ts'
+import { iniciadosRecentes, limparTravasMortas, ocupantes, soltarVaga, TETO, temVagaLivre, tomarVaga } from './travas.ts'
 
 const POLL_MS = 250
 const GRAVAR_SAIDA_MS = 1000
@@ -45,7 +45,7 @@ export type OpcoesRodar = {
   orfao?: (f: { pid: number; inicio: number }) => boolean
   /** Consulta dos órfãos antes de ler as travas; padrão: `aquecerOrfaos` (nada, se `orfao` vier injetado). */
   aquecer?: () => Promise<void>
-  /** Relê vagas e teto a cada volta da espera (a chave e o modo do início ficam); padrão: `config`, sem reler. */
+  /** Relê modo, vagas e teto a cada volta da espera; padrão: `config`, sem reler. */
   lerConfig?: () => ConfigFila
   /** Orca para ler a RAM livre quando `fila.ram_min` > 0; sem ele (e sem `ramLivre`) o portão não bloqueia. */
   orca?: OrcaCli
@@ -81,14 +81,13 @@ export async function rodarNaFila(o: OpcoesRodar): Promise<number> {
   }
   const recurso = detectarRecurso(o.dir, envTeste, executor)
   const projeto = nomeProjeto(o.dir)
-  const chave = chaveFila(config.modo, recurso, projeto)
-  const base = join(p.fila, chave)
+  const chaveDe = (c: ConfigFila) => chaveFila(c.modo, recurso, projeto)
   const baseTeto = join(p.fila, TETO)
   // Modo banco: 1 vaga por banco de teste, senão dois runs derrubam os bancos paralelos um do outro; sem banco (geral, container) vale fila.vagas.
   const ehBanco = recurso !== 'geral' && !recurso.startsWith('container ')
   const vagasDe = (c: ConfigFila) => {
-    if (config.modo === 'projeto') return c.vagasPorProjeto
-    return config.modo === 'banco' && ehBanco ? 1 : c.vagas
+    if (c.modo === 'projeto') return c.vagasPorProjeto
+    return c.modo === 'banco' && ehBanco ? 1 : c.vagas
   }
   let atual = config
   /** Config ilegível ou inválida: fica a última lida. */
@@ -169,59 +168,113 @@ export async function rodarNaFila(o: OpcoesRodar): Promise<number> {
     return livre - minimo * recentes >= minimo ? null : { livre, minimo }
   }
 
-  /** Pega uma vaga em `dir` esperando a vez (e a RAM, se `comRam`); null se o tempo estourar ou vier sinal. */
-  async function pegar(dir: string, n: () => number, nome: string, comRam = false): Promise<number | null> {
-    let avisou = false
-    let avisouRam = false
-    let publicado: string | null = null
-    try {
-      for (;;) {
-        // O sinal é conferido depois da última espera antes do tomarVaga (o aquecimento; o dormir fecha a volta
-        // anterior), senão a vaga que abre lança o teste de um agente já interrompido.
-        await aquecer()
+  let vagaFila = null as { chave: string; base: string; vaga: number } | null
+  let vagaTeto: number | null = null
+
+  /** Quem gasta vaga na fila `chave` no modo atual, fora este teste. */
+  const gastam = (chave: string, minha: string | null) =>
+    ocupantes(p, chave, i => chaveFila(atual.modo, i.recurso ?? '', i.projeto ?? ''), minha, vivoPadrao, o.orfao)
+
+  function tomarDaFila(): boolean {
+    const chave = chaveDe(atual)
+    const n = vagasDe(atual)
+    const { indices, deFora } = gastam(chave, null)
+    // Maior índice que se pode tomar: os ocupados acima dele e os de outra pasta também gastam o limite.
+    let m = n
+    while (m > 0 && m + deFora + indices.filter(i => i > m).length > n) m--
+    const base = join(p.fila, chave)
+    const vaga = tomarVaga(base, m, info(chave), vivoPadrao, o.orfao)
+    if (vaga !== null) vagaFila = { chave, base, vaga }
+    return vaga !== null
+  }
+
+  /** A vaga segurada ainda é da fila do modo atual e cabe no limite dela? */
+  function aindaVale({ chave, base, vaga }: NonNullable<typeof vagaFila>): boolean {
+    if (chave !== chaveDe(atual)) return false
+    const { indices, deFora } = gastam(chave, join(base, String(vaga)))
+    return indices.length + deFora < vagasDe(atual)
+  }
+
+  let registrado: { fila: string; comando: string | null } | null = null
+  let avisada: string | null = null
+  let avisouRam = false
+  const apagarEspera = () => {
+    removerMelhorEsforco(dirEspera)
+    registrado = null
+  }
+
+  /**
+   * Espera a vaga da fila ou, já com ela (`noTeto`), a do teto e a RAM. 'desistiu': prazo ou sinal; 'trocou': a vaga da fila
+   * deixou de valer no modo atual.
+   */
+  async function pegar(noTeto: boolean): Promise<'pegou' | 'trocou' | 'desistiu'> {
+    for (;;) {
+      // O sinal é conferido depois da última espera antes do tomarVaga (o aquecimento; o dormir fecha a volta
+      // anterior), senão a vaga que abre lança o teste de um agente já interrompido.
+      await aquecer()
+      reler()
+      const ram = noTeto ? await faltaRam() : null
+      // A leitura da RAM demora: a fila é conferida com a config de quando se lança.
+      if (noTeto) {
         reler()
-        const ram = comRam ? await faltaRam() : null
-        if (sinal) return null
-        const i = info(nome)
-        const vaga = ram ? null : tomarVaga(dir, n(), i, vivoPadrao, o.orfao)
-        if (vaga !== null) return vaga
-        if (agora() >= limite) return null
-        if (!avisou) {
-          removerMelhorEsforco(dirEspera)
-          publicar(dirEspera, i)
-          avisar({ codigo: 'aguardando', fila: nome })
-          avisou = true
-        } else if (i.comando !== publicado) anotar(dirEspera, { comando: i.comando })
-        if (ram && !avisouRam) {
-          avisar({ codigo: 'aguardando_ram', ...ram })
-          avisouRam = true
-        }
-        publicado = i.comando
-        await dormir(POLL_MS)
+        if (!aindaVale(vagaFila!)) return 'trocou'
       }
-    } finally {
-      removerMelhorEsforco(dirEspera)
+      if (sinal) return 'desistiu'
+      if (!noTeto) {
+        if (tomarDaFila()) return 'pegou'
+      } else if (!ram) {
+        vagaTeto = tomarVaga(baseTeto, atual.teto, info(TETO), vivoPadrao, o.orfao)
+        if (vagaTeto !== null) return 'pegou'
+      }
+      if (agora() >= limite) return 'desistiu'
+      const fila = noTeto ? TETO : chaveDe(atual)
+      const i = info(fila)
+      if (!registrado) {
+        removerMelhorEsforco(dirEspera)
+        publicar(dirEspera, i)
+      } else if (fila !== registrado.fila || i.comando !== registrado.comando) anotar(dirEspera, { fila, comando: i.comando })
+      registrado = { fila, comando: i.comando }
+      if (fila !== avisada) {
+        avisar({ codigo: 'aguardando', fila })
+        avisada = fila
+      }
+      if (ram && !avisouRam) {
+        avisar({ codigo: 'aguardando_ram', ...ram })
+        avisouRam = true
+      }
+      await dormir(POLL_MS)
     }
   }
 
+  const soltarDaFila = () => {
+    if (vagaFila) soltarVaga(vagaFila.base, vagaFila.vaga)
+    vagaFila = null
+  }
+
   const limpezas: (() => void)[] = []
-  let vagaFila: number | null = null
-  let vagaTeto: number | null = null
   try {
-    vagaFila = await pegar(base, () => vagasDe(atual), chave)
-    if (vagaFila !== null) vagaTeto = await pegar(baseTeto, () => atual.teto, TETO, true)
-    if (vagaFila === null || vagaTeto === null) {
+    // Depois de uma troca, o registro de espera fica até o fim: apagá-lo zeraria a contagem de quem espera.
+    let trocou = false
+    while ((await pegar(false)) === 'pegou') {
+      if (!trocou) apagarEspera()
+      if ((await pegar(true)) !== 'trocou') break
+      trocou = true
+      soltarDaFila()
+    }
+    apagarEspera()
+    if (vagaTeto === null) {
       if (sinal) return medir(128 + (constants.signals[sinal] ?? 0))
-      avisar({ codigo: 'ocupada', fila: vagaFila === null ? chave : TETO })
+      avisar({ codigo: 'ocupada', fila: vagaFila ? TETO : chaveDe(atual) })
       return medir(75)
     }
+    const dirFila = join(vagaFila!.base, String(vagaFila!.vaga))
 
     const { comando: lancado, ajustes } = ajustado()
     for (const a of ajustes) avisar({ codigo: 'processos_ajustados', ...a })
     lancadoEm = agora()
     const code = await new Promise<number>(resolve => {
       filho = lancar(lancado, o.dir, { CI: '1', ...envTeste }, ['inherit', 'pipe', 'pipe'])
-      const dirs = [join(base, String(vagaFila)), join(baseTeto, String(vagaTeto))]
+      const dirs = [dirFila, join(baseTeto, String(vagaTeto))]
       if (filho.pid) {
         const f = { pid: filho.pid, inicio: agora() }
         for (const d of dirs) anotar(d, { filho: f, comando: lancado.join(' ') })
@@ -335,8 +388,9 @@ export async function rodarNaFila(o: OpcoesRodar): Promise<number> {
   } finally {
     for (const l of limpezas) l()
     listando?.kill()
+    apagarEspera()
     if (vagaTeto !== null) soltarVaga(baseTeto, vagaTeto)
-    if (vagaFila !== null) soltarVaga(base, vagaFila)
+    soltarDaFila()
     process.off('SIGINT', aoSinal)
     process.off('SIGTERM', aoSinal)
   }

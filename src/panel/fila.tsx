@@ -19,14 +19,13 @@ export const camposFila = (e: Estado): Campo[] =>
   }))
 
 /**
- * Rótulo da coluna Fila: vem da fila real da linha (quem começou antes da troca de modo segue na fila antiga); sem ela, do modo
- * atual. A fila por projeto é a do projeto da própria linha, que já está na coluna Projeto: só "Projeto".
+ * Rótulo da coluna Fila: a do modo selecionado, que vale para todas as linhas; quem espera o teto mostra "Teto". A fila por
+ * projeto é a do projeto da própria linha, que já está na coluna Projeto: só "Projeto".
  */
 function rotuloFila(modo: Estado['fila']['modo'], x: TesteFila): string {
-  const fila = x.fila ?? (modo === 'global' ? 'global' : modo === 'projeto' ? 'proj-' : null)
-  if (fila === 'global') return t.fila.filaGlobal
-  if (fila?.startsWith('proj-')) return t.fila.filaProjeto
-  if (fila === '_teto') return t.fila.filaTeto
+  if (x.fila === '_teto') return t.fila.filaTeto
+  if (modo === 'global') return t.fila.filaGlobal
+  if (modo === 'projeto') return t.fila.filaProjeto
   const r = x.recurso ?? ''
   if (r.startsWith('container')) return t.fila.filaContainer
   if (r === 'geral') return t.fila.filaGeral

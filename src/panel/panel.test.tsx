@@ -1758,36 +1758,43 @@ test('modo da fila: o valor dos rádios é sempre controlado, só o do modo atua
   assert.deepEqual(view.refusals, [])
 })
 
-for (const [locale, projeto, teto] of [
-  ['pt-BR', 'Projeto', 'Teto'],
-  ['en', 'Project', 'Cap'],
+for (const [locale, projeto, teto, banco, geral] of [
+  ['pt-BR', 'Projeto', 'Teto', 'Banco', 'Geral'],
+  ['en', 'Project', 'Cap', 'Database', 'General'],
 ] as const) {
-  test(`${locale}: coluna Fila vem da fila real de cada linha, não do modo atual`, async () => {
+  test(`${locale}: coluna Fila mostra a fila do modo selecionado em todas as linhas; quem espera o teto é o teto`, async () => {
     const base = estadoExemplo.fila.testes[0]
-    const linha = (pid: number, fila: string | null, recurso: string) => ({ ...base, pid, fila, recurso, projeto: 'gestaosmart' })
-    const estado: Estado = {
-      ...estadoExemplo,
-      fila: {
-        ...estadoExemplo.fila,
-        modo: 'projeto',
-        testes: [
-          linha(1, 'proj-gestaosmart', 'mysql 127.0.0.1:3307/gestaosmart_wt_1_test'),
-          linha(2, 'mysql_127_0_0_1_3307_gestaosmart_wt_1_test', 'mysql 127.0.0.1:3307/gestaosmart_wt_1_test'),
-          linha(3, '_teto', 'mysql 127.0.0.1:3307/gestaosmart_wt_1_test'),
-          linha(4, null, 'mysql 127.0.0.1:3307/gestaosmart_wt_1_test'),
-          linha(5, 'global', 'geral'),
-        ],
-      },
+    const mysql = 'mysql 127.0.0.1:3307/gestaosmart_wt_1_test'
+    const linha = (pid: number, fila: string | null, recurso: string, estado = base.estado) => ({
+      ...base,
+      pid,
+      fila,
+      recurso,
+      estado,
+      projeto: 'gestaosmart',
+    })
+    const testes = [
+      linha(1, 'proj-gestaosmart', mysql),
+      linha(2, 'global', 'geral'),
+      linha(3, 'mysql_127_0_0_1_3307_gestaosmart_wt_1_test', mysql, 'aguardando'),
+      linha(4, '_teto', mysql, 'aguardando'),
+      linha(5, null, mysql, 'parado'),
+    ]
+    const doBanco = `${banco} 127.0.0.1:3307/gestaosmart_wt_1_test`
+    for (const [modo, esperado] of [
+      ['global', ['Global', 'Global', 'Global', teto, 'Global']],
+      ['projeto', [projeto, projeto, projeto, teto, projeto]],
+      ['banco', [doBanco, geral, doBanco, teto, doBanco]],
+    ] as const) {
+      const estado: Estado = { ...estadoExemplo, fila: { ...estadoExemplo.fila, modo, testes } }
+      view = await mount(panel, { locale, host: hostCom([], estado) })
+      assert.deepEqual(
+        [1, 2, 3, 4, 5].map(pid => celula(view!, `p${pid}`, 'fila')),
+        esperado,
+        modo,
+      )
+      await view.unmount()
     }
-    view = await mount(panel, { locale, host: hostCom([], estado) })
-    const cel = (pid: number) => celula(view!, `p${pid}`, 'fila')
-    assert.deepEqual([1, 2, 3, 4, 5].map(cel), [
-      projeto,
-      locale === 'en' ? 'Database 127.0.0.1:3307/gestaosmart_wt_1_test' : 'Banco 127.0.0.1:3307/gestaosmart_wt_1_test',
-      teto,
-      projeto,
-      'Global',
-    ])
   })
 }
 

@@ -229,7 +229,7 @@ const pt = {
     worktree: 'Worktree',
     abrirWorktree: 'Abrir worktree',
     situacao: 'Situação',
-    configurarDescricao: 'o modo vale para testes iniciados depois; vagas e teto, também para quem já espera',
+    configurarDescricao: 'modo, vagas e teto valem também para quem já espera; o teste em execução não é interrompido',
     campos: {
       modo: 'Modo da fila',
       vagas: 'Vagas',
@@ -578,7 +578,7 @@ const en: typeof pt = {
     worktree: 'Worktree',
     abrirWorktree: 'Open worktree',
     situacao: 'Status',
-    configurarDescricao: 'the mode applies to tests started afterwards; slots and cap also to tests already waiting',
+    configurarDescricao: 'mode, slots and cap also apply to tests already waiting; a running test is not interrupted',
     campos: {
       modo: 'Queue mode',
       vagas: 'Slots',
