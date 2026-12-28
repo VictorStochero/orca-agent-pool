@@ -1475,7 +1475,7 @@ const decisao = (p: ReturnType<typeof paths>) => join(p.fila, '.decisao')
 const ocultas = (p: ReturnType<typeof paths>) => readdirSync(p.fila).filter(n => n.startsWith('.'))
 const fases = ['fila', 'teto'] as const
 
-/** Segura a trava da decisão por um processo vivo quando a volta da fase começa (1º aquecimento é o da entrada). */
+/** Aquecimento que roda `fazer` quando começa a primeira volta da fase (o 1º aquecimento é o da entrada). */
 function naFase(fase: (typeof fases)[number], fazer: () => void) {
   let chamadas = 0
   return async () => {
@@ -1561,14 +1561,14 @@ test('prazo estourado com a trava da decisão ocupada: 75 sem vaga nem espera (f
 const leituras = (arquivo: string) => (existsSync(`${arquivo}.leituras`) ? readFileSync(`${arquivo}.leituras`, 'utf8').length : 0)
 const pausa = (ms: number) => new Promise(r => setTimeout(r, ms))
 
-// `lidas`: leitura da config em que o primeiro já está com o limite antigo na mão, ainda sem publicar no `alvo`.
-for (const { nome, alvo, antes, depois, lidas } of [
-  { nome: 'teto 2 → 1', alvo: '_teto/', antes: noModo('projeto', 1, { teto: 2 }), depois: noModo('projeto', 1, { teto: 1 }), lidas: 4 },
-  { nome: 'vagas da fila 2 → 1', alvo: 'global/', antes: noModo('global', 2), depois: noModo('global', 1), lidas: 2 },
+// `lidas`: leitura da config que antecede a publicação em disputa (entrada, decisão da fila, decisão do teto); o primeiro
+// está com o limite antigo na mão e ainda não publicou.
+for (const { nome, antes, depois, lidas } of [
+  { nome: 'teto 2 → 1', antes: noModo('projeto', 1, { teto: 2 }), depois: noModo('projeto', 1, { teto: 1 }), lidas: 3 },
+  { nome: 'vagas da fila 2 → 1', antes: noModo('global', 2), depois: noModo('global', 1), lidas: 2 },
 ]) {
   test(`processos reais: ${nome} entre a leitura de um e a do outro nunca passa do limite novo`, async () => {
     const home = tmp()
-    const p = paths(home)
     const registro = join(arquivos(tmp(), { 'log.txt': '' }), 'log.txt')
     const arquivo = join(tmp(), 'fila.json')
     const solta = join(tmp(), 'solta')
@@ -1577,7 +1577,7 @@ for (const { nome, alvo, antes, depois, lidas } of [
     const b = projetoTeste('proj-b', 'b_testing')
     const filhos = [subirFilho(home, a.dir, registro, arquivo, solta, { ATRASO: '1500' })]
     try {
-      await ate(() => leituras(arquivo) >= lidas || vagasPresas(p).some(f => f.startsWith(alvo)))
+      await ate(() => leituras(arquivo) >= lidas)
       gravarAtomico(arquivo, JSON.stringify(depois))
       filhos.push(subirFilho(home, b.dir, registro, arquivo, solta))
       await ate(() => readFileSync(registro, 'utf8') !== '')
