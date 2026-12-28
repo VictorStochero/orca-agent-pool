@@ -124,6 +124,9 @@ export function retirar(dir: string): void {
   removerMelhorEsforco(morta)
 }
 
+/** Sem `info.json` legível, a pasta recém-mexida é uma soltura, publicação ou regravação em curso: a vaga está em uso. */
+export const emUso = (dir: string): boolean => idadeMs(dir) <= RETIRADA_VELHA_MS
+
 /**
  * Tira uma trava cujo dono morreu, só se o dono ainda for `pidEsperado`. A retirada é serializada por uma trava curta
  * ao lado: quem publica só cria `dir` quando ele não existe, então ninguém o troca entre a releitura e a remoção.
@@ -138,7 +141,7 @@ export function tirarTravaMorta(dir: string, pidEsperado: number | null): void {
   }
   try {
     const info = lerInfo(dir)
-    if (info === null && idadeMs(dir) <= RETIRADA_VELHA_MS) return
+    if (info === null && emUso(dir)) return
     if ((info?.pid ?? null) === pidEsperado) retirar(dir)
   } finally {
     removerMelhorEsforco(retirando)

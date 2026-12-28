@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { test } from 'node:test'
 import { gravarAtomico } from '../src/core/atomico.ts'
@@ -1589,6 +1589,59 @@ for (const { nome, antes, depois, lidas } of [
     }
     assert.deepEqual(await Promise.all(filhos), [0, 0])
     assert.equal(readFileSync(registro, 'utf8'), 'in\nout\n'.repeat(2))
+  })
+}
+
+/** Vaga com `info.json` que não se lê, como no Windows enquanto o dono o regrava. */
+function ilegivel(p: ReturnType<typeof paths>, chave: string, vaga: number) {
+  const dir = join(p.fila, chave, String(vaga))
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'info.json'), '{')
+  return dir
+}
+
+const comRam = { ramLivre: async () => 6 }
+for (const { nome, modo = 'global', extra = {}, opcoes = {}, ocupar: montar } of [
+  { nome: 'no teto, índice alto', ocupar: p => ilegivel(p, '_teto', 3), extra: { teto: 1 } },
+  {
+    nome: 'no teto, índice baixo',
+    extra: { teto: 2 },
+    ocupar: p => {
+      outro(p, '_teto', 'x', 'geral', 3)
+      return ilegivel(p, '_teto', 1)
+    },
+  },
+  { nome: 'na própria fila, acima do limite', ocupar: p => ilegivel(p, 'global', 3) },
+  { nome: 'em outra pasta, modo global', ocupar: p => ilegivel(p, 'proj-x', 1) },
+  { nome: 'em outra pasta, modo banco', modo: 'banco', ocupar: p => ilegivel(p, 'global', 1) },
+  { nome: 'em outra pasta, modo projeto', modo: 'projeto', ocupar: p => ilegivel(p, 'global', 1) },
+  { nome: 'como teste recente na RAM', extra: { ramMinGb: 4 }, opcoes: comRam, ocupar: p => ilegivel(p, '_teto', 1) },
+] as {
+  nome: string
+  modo?: Modo
+  extra?: Partial<ConfigFila>
+  opcoes?: Partial<Parameters<typeof rodarNaFila>[0]>
+  ocupar: (p: ReturnType<typeof paths>) => string
+}[]) {
+  test(`info ilegível conta enquanto a pasta é recente e deixa de contar quando velha: ${nome}`, async () => {
+    const p = paths(tmp())
+    const eu = projetoTeste()
+    const dir = montar(p)
+    let voltas = 0
+    const r = await comConfigViva(
+      p,
+      eu.dir,
+      noModo(modo, 1, extra),
+      v => {
+        voltas = v
+        if (v !== 4) return
+        const antes = new Date(Date.now() - 60_000)
+        utimesSync(dir, antes, antes)
+      },
+      opcoes,
+    )
+    assert.equal(r.code, 0)
+    assert.equal(voltas, 4)
   })
 }
 

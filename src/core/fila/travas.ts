@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import type { Paths } from '../paths.ts'
 import {
+  emUso,
   type Filho,
   type InfoTrava,
   lerInfo,
@@ -57,15 +58,20 @@ export function tomarVaga(
   return null
 }
 
-/** Travas vivas de `base`, em qualquer índice: o limite pode ter baixado com índices altos ocupados. */
+/**
+ * Travas em uso de `base`, em qualquer índice (o limite pode ter baixado com índices altos ocupados). A de `info.json` ilegível
+ * entra vazia, sem `pid`: não se sabe de quem é.
+ */
 export function vivas(
   base: string,
   vivo: (pid: number) => boolean = vivoPadrao,
   orfao: (f: Filho) => boolean = orfaoEmCache,
 ): Partial<InfoTrava>[] {
   return pastas(base).flatMap(v => {
-    const info = lerInfo(join(base, v))
-    return info && travaViva(info, vivo, orfao) ? [info] : []
+    const dir = join(base, v)
+    const info = lerInfo(dir)
+    if (!info) return emUso(dir) ? [{}] : []
+    return travaViva(info, vivo, orfao) ? [info] : []
   })
 }
 
@@ -81,7 +87,8 @@ export function ocupantes(
   for (const fila of pastas(p.fila)) {
     if (fila === TETO) continue
     const travas = vivas(join(p.fila, fila), vivo, orfao)
-    n += fila === chave ? travas.length : travas.filter(i => chaveDe(i) === chave).length
+    // De dono ilegível em outra pasta, conta: pode ser desta fila.
+    n += fila === chave ? travas.length : travas.filter(i => i.pid === undefined || chaveDe(i) === chave).length
   }
   return n
 }
@@ -95,7 +102,9 @@ export function iniciadosRecentes(
   orfao: (f: Filho) => boolean = orfaoEmCache,
 ): number {
   // Sem `filho` o teste acabou de pegar o teto e está prestes a lançar.
-  return vivas(join(p.fila, TETO), vivo, orfao).filter(i => agora - (i.filho?.inicio ?? i.inicio ?? 0) < janelaMs).length
+  // A de info ilegível conta como recente.
+  const travas = vivas(join(p.fila, TETO), vivo, orfao)
+  return travas.filter(i => i.pid === undefined || agora - (i.filho?.inicio ?? i.inicio ?? 0) < janelaMs).length
 }
 
 export function soltarVaga(base: string, vaga: number): void {
