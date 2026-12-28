@@ -18,6 +18,8 @@ import { iniciadosRecentes, limparTravasMortas, ocupantes, soltarVaga, TETO, tom
 /** Trava curta que serializa contar, conferir e publicar vaga; o "." a esconde de `pastas()`. */
 const DECISAO = '.decisao'
 const LIMITE_DECISAO_MS = 500
+/** A decisão é síncrona e dura ms: parada há tanto, é de dono suspenso ou de pid reaproveitado. */
+const PRAZO_DECISAO_MS = 30_000
 const POLL_MS = 250
 const GRAVAR_SAIDA_MS = 1000
 const DRENAR_SAIDA_MS = 500
@@ -177,24 +179,26 @@ export async function rodarNaFila(o: OpcoesRodar): Promise<number> {
    * Confere e publica a vaga que falta (a da fila; com ela, a do teto). Roda com a trava da decisão: entre contar e publicar
    * nenhum outro processo publica. Devolve a falta de RAM que segurou o teto, se foi ela.
    */
-  function decidir(ram: typeof leitura): { livre: number; minimo: number } | null {
+  function decidir(ram: typeof leitura, minha: () => boolean): { livre: number; minimo: number } | null {
     if (sinal) return null
     reler()
     const chave = chaveDe(atual)
     const n = vagasDe(atual)
-    const gastam = ocupantes(p, chave, i => chaveFila(atual.modo, i.recurso ?? '', i.projeto ?? ''), vivoPadrao, o.orfao)
+    const chaveNoModo = (i: Partial<InfoTrava>) => chaveFila(atual.modo, i.recurso ?? '', i.projeto ?? '')
+    const { certos, ilegiveis } = ocupantes(p, chave, chaveNoModo, vivoPadrao, o.orfao)
     if (!vagaFila) {
       const base = join(p.fila, chave)
-      const vaga = gastam < n ? tomarVaga(base, n, info(chave), vivoPadrao, o.orfao) : null
+      const vaga = certos + ilegiveis < n && minha() ? tomarVaga(base, n, info(chave), vivoPadrao, o.orfao) : null
       if (vaga !== null) vagaFila = { chave, base, vaga }
       return null
     }
-    // Trocou a fila ou o limite baixou: a vaga segurada (contada em `gastam`) não vale mais.
-    if (vagaFila.chave !== chave || gastam > n) {
+    // Trocou a fila ou o limite baixou de fato: a vaga segurada (contada em `certos`) não vale mais.
+    if (vagaFila.chave !== chave || certos > n) {
       soltarDaFila()
       return null
     }
-    if (vivas(baseTeto, vivoPadrao, o.orfao).length >= atual.teto) return null
+    // Trava ilegível impede tomar o teto, mas não tira a vaga que já se tem.
+    if (certos + ilegiveis > n || vivas(baseTeto, vivoPadrao, o.orfao).length >= atual.teto) return null
     const minimo = atual.ramMinGb ?? 0
     if (minimo > 0) {
       // Teto cheio na hora de ler: sem leitura desta volta não se toma a vaga.
@@ -202,7 +206,7 @@ export async function rodarNaFila(o: OpcoesRodar): Promise<number> {
       const recentes = iniciadosRecentes(p, agora(), RECENTE_MS, vivoPadrao, o.orfao)
       if (ram.livre !== null && ram.livre - minimo * recentes < minimo) return { livre: ram.livre, minimo }
     }
-    vagaTeto = tomarVaga(baseTeto, atual.teto, info(TETO), vivoPadrao, o.orfao)
+    if (minha()) vagaTeto = tomarVaga(baseTeto, atual.teto, info(TETO), vivoPadrao, o.orfao)
     return null
   }
 
@@ -217,7 +221,7 @@ export async function rodarNaFila(o: OpcoesRodar): Promise<number> {
       const tinha = vagaFila
       let falta: ReturnType<typeof decidir> = null
       try {
-        falta = await comTrava(join(p.fila, DECISAO), LIMITE_DECISAO_MS, () => decidir(ram))
+        falta = await comTrava(join(p.fila, DECISAO), LIMITE_DECISAO_MS, minha => decidir(ram, minha), PRAZO_DECISAO_MS)
       } catch (e) {
         // Trava ocupada: nada foi decidido, tenta na próxima volta.
         if (!(e instanceof TravaOcupada)) throw e
@@ -249,8 +253,9 @@ export async function rodarNaFila(o: OpcoesRodar): Promise<number> {
   try {
     await esperarVagas()
     removerMelhorEsforco(dirEspera)
+    // O sinal pode chegar enquanto a trava é solta, já com as vagas: não lança o teste de um agente interrompido.
+    if (sinal) return medir(128 + (constants.signals[sinal] ?? 0))
     if (vagaTeto === null) {
-      if (sinal) return medir(128 + (constants.signals[sinal] ?? 0))
       avisar({ codigo: 'ocupada', fila: vagaFila ? TETO : chaveDe(atual) })
       return medir(75)
     }

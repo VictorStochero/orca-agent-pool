@@ -75,22 +75,27 @@ export function vivas(
   })
 }
 
-/** Testes vivos que gastam vaga na fila `chave`: os da pasta dela e os travados em outra que são dela pelo `chaveDe` (modo atual). */
+/**
+ * Testes que gastam vaga na fila `chave`. `certos`: os vivos da pasta dela e os travados em outra que são dela pelo `chaveDe`
+ * (modo atual). `ilegiveis`: as travas sem dono legível, de qualquer pasta, que podem ser desta fila.
+ */
 export function ocupantes(
   p: Paths,
   chave: string,
   chaveDe: (info: Partial<InfoTrava>) => string,
   vivo: (pid: number) => boolean = vivoPadrao,
   orfao: (f: Filho) => boolean = orfaoEmCache,
-): number {
-  let n = 0
+): { certos: number; ilegiveis: number } {
+  let certos = 0
+  let ilegiveis = 0
   for (const fila of pastas(p.fila)) {
     if (fila === TETO) continue
-    const travas = vivas(join(p.fila, fila), vivo, orfao)
-    // De dono ilegível em outra pasta, conta: pode ser desta fila.
-    n += fila === chave ? travas.length : travas.filter(i => i.pid === undefined || chaveDe(i) === chave).length
+    for (const info of vivas(join(p.fila, fila), vivo, orfao)) {
+      if (info.pid === undefined) ilegiveis++
+      else if (fila === chave || chaveDe(info) === chave) certos++
+    }
   }
-  return n
+  return { certos, ilegiveis }
 }
 
 /** Testes da máquina que seguraram o teto há menos de `janelaMs`: ainda crescendo, a RAM livre não os reflete. */

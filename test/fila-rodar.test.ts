@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { test } from 'node:test'
 import { gravarAtomico } from '../src/core/atomico.ts'
@@ -1642,6 +1642,74 @@ for (const { nome, modo = 'global', extra = {}, opcoes = {}, ocupar: montar } of
     )
     assert.equal(r.code, 0)
     assert.equal(voltas, 4)
+  })
+}
+
+for (const { nome, modo, pasta, vaga } of [
+  { nome: 'em outra pasta, modo global', modo: 'global', pasta: 'proj-x', vaga: 1 },
+  { nome: 'em outra pasta, modo banco', modo: 'banco', pasta: 'global', vaga: 1 },
+  { nome: 'em outra pasta, modo projeto', modo: 'projeto', pasta: 'global', vaga: 1 },
+  { nome: 'na própria fila, acima do limite', modo: 'global', pasta: 'global', vaga: 3 },
+] as const) {
+  test(`vaga segurada com info ilegível ${nome}: mantém a vaga e não toma o teto`, async () => {
+    const p = paths(tmp())
+    const eu = projetoTeste()
+    outro(p, '_teto', 'x', 'geral')
+    let dir = ''
+    let voltas = 0
+    const r = await comConfigViva(p, eu.dir, noModo(modo, 1, { teto: 1 }), v => {
+      voltas = v
+      assert.ok(existsSync(join(p.fila, eu.chave(modo), '1')), `volta ${v}: a vaga segurada saiu`)
+      if (v === 1) {
+        dir = ilegivel(p, pasta, vaga)
+        soltarVaga(join(p.fila, '_teto'), 1)
+      }
+      if (v !== 4) return
+      const antes = new Date(Date.now() - 60_000)
+      utimesSync(dir, antes, antes)
+    })
+    assert.equal(r.code, 0)
+    assert.equal(voltas, 4)
+  })
+}
+
+for (const comVaga of [false, true]) {
+  test(`pasta que some entre listar e ler não conta (${comVaga ? 'com' : 'sem'} vaga segurada)`, async () => {
+    const p = paths(tmp())
+    const eu = projetoTeste()
+    ocupar(p.fila, 'proj-x', 1, pidMorto(), { filho: FILHO })
+    if (comVaga) outro(p, '_teto', 'x', 'geral')
+    const c = noModo('projeto', 1, { teto: 1 })
+    const some = join(p.fila, 'proj-x', '2')
+    const minha = join(p.fila, eu.chave('projeto'), '1')
+    const comMinha: boolean[] = []
+    let sumicos = 0
+    let voltas = 0
+    const r = await comConfigViva(
+      p,
+      eu.dir,
+      c,
+      v => {
+        voltas = v
+        if (comVaga && v === 1) soltarVaga(join(p.fila, '_teto'), 1)
+      },
+      {
+        // A consulta do órfão da vaga 1 cai entre a listagem da pasta e a leitura da 2: ela some ali.
+        orfao: () => {
+          rmSync(some, { recursive: true, force: true })
+          return true
+        },
+        lerConfig: () => {
+          const segurando = existsSync(minha)
+          comMinha.push(segurando)
+          if (comVaga ? segurando && sumicos++ === 0 : true) publicar(some, { pid: process.ppid })
+          return c
+        },
+      },
+    )
+    assert.equal(r.code, 0)
+    assert.equal(voltas, comVaga ? 1 : 0)
+    assert.deepEqual(comMinha, comVaga ? [false, true, true] : [false, true])
   })
 }
 

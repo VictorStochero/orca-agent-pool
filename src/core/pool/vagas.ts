@@ -30,6 +30,11 @@ function travaDaMaquina(p: Paths): string {
   return join(p.vagas, '.maquina')
 }
 
+/** Entre ler e mexer: quem passou do prazo da trava e a perdeu não toca nas vagas. */
+function conferir(minha: () => boolean): void {
+  if (!minha()) throw new TravaOcupada()
+}
+
 export function lerVagas(p: Paths): Vaga[] {
   let nomes: string[]
   try {
@@ -127,8 +132,9 @@ export async function pegar(
   // Sessões não dependem da trava e a conferência de procStart pode levar segundos: lê antes de travar.
   const agentes = await agentesPorConta(p, c)
   try {
-    return await comTrava(travaDaMaquina(p), LIMITE_TRAVA_MS, () => {
+    return await comTrava(travaDaMaquina(p), LIMITE_TRAVA_MS, minha => {
       const todas = lerVagas(p)
+      conferir(minha)
       for (const v of todas.filter(x => expirada(x, agora))) remover(v)
       const vivas = todas.filter(x => !expirada(x, agora))
       const doConta = vivas.filter(v => v.conta === conta)
@@ -144,6 +150,7 @@ export async function pegar(
       // total 0 = sem limite: grava a ocupação no primeiro índice livre, para o status contar e o swap achar a reserva;
       // com as vencidas já removidas, um índice até vivas+1 está livre (sem isso uma falha persistente de gravação não termina)
       const limite = total || doConta.length + 1
+      conferir(minha)
       for (let n = 1; n <= limite; n++) {
         if (publicarArquivos(join(p.vagas, `${conta}.lock${n}`), { dispatch: dono, desde: String(agora) })) return 'ok'
       }
@@ -158,11 +165,12 @@ export async function pegar(
 /** Troca o dono provisório pelo dispatch real; true se a vaga já é do dispatch ou foi trocada. */
 export async function trocar(p: Paths, prov: string, dispatch: string, agora = Date.now()): Promise<boolean> {
   if (!DONO.test(prov) || !DONO.test(dispatch)) throw new Error('dono inválido')
-  return comTrava(travaDaMaquina(p), LIMITE_TRAVA_MS, () => {
+  return comTrava(travaDaMaquina(p), LIMITE_TRAVA_MS, minha => {
     const vagas = lerVagas(p)
     if (vagas.some(v => v.dono === dispatch)) return true
     const v = vagas.find(x => x.dono === prov)
     if (!v) return false
+    conferir(minha)
     gravarAtomico(join(v.dir, 'dispatch'), dispatch)
     writeFileSync(join(v.dir, 'desde'), String(agora))
     return true
@@ -172,11 +180,11 @@ export async function trocar(p: Paths, prov: string, dispatch: string, agora = D
 /** Libera toda vaga do dono, mesmo de conta que saiu da config. */
 export async function soltar(p: Paths, dono: string): Promise<void> {
   if (!DONO.test(dono)) throw new Error('dono inválido')
-  await comTrava(travaDaMaquina(p), LIMITE_TRAVA_MS, () =>
-    lerVagas(p)
-      .filter(v => v.dono === dono)
-      .forEach(remover),
-  )
+  await comTrava(travaDaMaquina(p), LIMITE_TRAVA_MS, minha => {
+    const doDono = lerVagas(p).filter(v => v.dono === dono)
+    conferir(minha)
+    doDono.forEach(remover)
+  })
 }
 
 export async function livres(
@@ -208,9 +216,11 @@ export async function recuperar(
     if (v.dono.startsWith('res-') || !v.dono) continue
     if ((await encerrado(v.dono)) === true) mortas.add(v.dono)
   }
-  return comTrava(travaDaMaquina(p), LIMITE_TRAVA_MS, () => {
+  return comTrava(travaDaMaquina(p), LIMITE_TRAVA_MS, minha => {
     let n = 0
-    for (const v of lerVagas(p)) {
+    const vagas = lerVagas(p)
+    conferir(minha)
+    for (const v of vagas) {
       if (expirada(v, agora) || mortas.has(v.dono)) {
         remover(v)
         n++
