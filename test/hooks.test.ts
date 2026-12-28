@@ -15,6 +15,7 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
+import { claude } from '../src/hooks/claude.ts'
 import { estadoHooks, instalarHooks, pastasDasContas, removerHooks } from '../src/hooks/comum.ts'
 import { textosComuns } from '../src/textos-comuns.ts'
 import { guardarCasaReal } from './helpers/casa.ts'
@@ -135,8 +136,11 @@ for (const ag of ['claude', 'codex', 'antigravity', 'gemini'] as const) {
       JSON.stringify({ [chaveRaiz(ag)]: { [chaveEvento(ag)]: [{ matcher: 'Bash|PowerShell', hooks: [velho, alheio] }] } }),
     )
     assert.equal(instalarHooks(home, [ag], LAN)[0].estado, 'instalado')
-    const [g] = JSON.parse(readFileSync(arq, 'utf8'))[chaveRaiz(ag)][chaveEvento(ag)]
-    assert.deepEqual(g.hooks.map((h: { command: string }) => h.command).sort(), [comando(ag), 'meu-lint.sh'].sort())
+    const grupos = JSON.parse(readFileSync(arq, 'utf8'))[chaveRaiz(ag)][chaveEvento(ag)]
+    const comandos = grupos.map((g: { hooks: { command: string }[] }) => g.hooks.map(h => h.command).sort())
+    // Codex não tem matcher e fica no mesmo grupo; nos demais o matcher do alheio não muda e o nosso sai para o grupo dele.
+    assert.deepEqual(comandos, ag === 'codex' ? [[comando(ag), 'meu-lint.sh'].sort()] : [['meu-lint.sh'], [comando(ag)]])
+    if (ag !== 'codex') assert.equal(grupos[0].matcher, 'Bash|PowerShell')
     assert.equal(instalarHooks(home, [ag], LAN)[0].estado, 'ja')
     assert.equal(removerHooks(home, [ag])[0].estado, 'removido')
     assert.deepEqual(JSON.parse(readFileSync(arq, 'utf8'))[chaveRaiz(ag)][chaveEvento(ag)], [
@@ -192,14 +196,55 @@ test('o modo do arquivo do agente é preservado ao instalar e remover', t => {
   assert.equal(statSync(arq).mode & 0o777, 0o600)
 })
 
-test('codex: grupo sem matcher e timeout 15; claude: matcher Bash|PowerShell|Edit|Write; antigravity: agent-pool nomeado; gemini: BeforeTool', () => {
+test('claude: matcher casa as ferramentas de antes e test/exec do Lerd, e nada parecido', () => {
+  // Matcher com metacaractere é regex sem âncora (docs de hooks do Claude Code).
+  const m = new RegExp(claude.grupo(LAN).matcher)
+  for (const n of [
+    'Bash',
+    'PowerShell',
+    'Edit',
+    'Write',
+    'mcp__lerd__test',
+    'mcp__lerd__exec',
+    'mcp__plugin_lerd_lerd__test',
+    'mcp__plugin_dev-lerd_server__exec',
+    'mcp__plugin_x_lerd__test',
+  ])
+    assert.equal(m.test(n), true, n)
+  for (const n of [
+    'NotebookEdit',
+    'BashOutput',
+    'TodoWrite',
+    'Read',
+    'mcp__outro__test',
+    'mcp__lerd__logs',
+    'mcp__lerd__tests',
+    'mcp__lerdx__test',
+    'mcp__plugin_x_outro__exec',
+    'xmcp__lerd__test',
+  ])
+    assert.equal(m.test(n), false, n)
+})
+
+test('claude: hook da 1.0.26 é desatualizado; Instalar troca por um só grupo e preserva o alheio', () => {
+  const alheio = { matcher: 'Bash', hooks: [{ type: 'command', command: 'guarda.sh' }] }
+  const antigo = { matcher: 'Bash|PowerShell|Edit|Write', hooks: [{ type: 'command', command: `"${LAN}" hook claude` }] }
+  const { home, arq } = setup('claude', JSON.stringify({ hooks: { PreToolUse: [alheio, antigo] } }))
+  const estado = () => estadoHooks(home, LAN).find(e => e.agente === 'claude')?.estado
+  assert.equal(estado(), 'desatualizado')
+  assert.equal(instalarHooks(home, ['claude'], LAN)[0].estado, 'instalado')
+  assert.deepEqual(JSON.parse(readFileSync(arq, 'utf8')).hooks.PreToolUse, [alheio, claude.grupo(LAN)])
+  assert.equal(estado(), 'instalado')
+})
+
+test('codex: grupo sem matcher e timeout 15; claude: matcher ancorado; antigravity: agent-pool nomeado; gemini: BeforeTool', () => {
   const { home } = setup('claude')
   instalarHooks(home, ['claude', 'codex', 'antigravity', 'gemini'], LAN)
   const c = JSON.parse(readFileSync(join(home, ...caminho.claude), 'utf8')).hooks.PreToolUse[0]
   const x = JSON.parse(readFileSync(join(home, ...caminho.codex), 'utf8')).hooks.PreToolUse[0]
   const a = JSON.parse(readFileSync(join(home, ...caminho.antigravity), 'utf8'))['agent-pool'].PreToolUse[0]
   const g = JSON.parse(readFileSync(join(home, ...caminho.gemini), 'utf8')).hooks.BeforeTool[0]
-  assert.equal(c.matcher, 'Bash|PowerShell|Edit|Write')
+  assert.equal(c.matcher, claude.grupo(LAN).matcher)
   assert.equal(x.matcher, undefined)
   assert.equal(x.hooks[0].timeout, 15)
   assert.equal(a.matcher, 'run_command|write_file|edit_file')
