@@ -109,7 +109,9 @@ export function temReservaViva(p: Paths, agora = Date.now()): boolean {
   return lerVagas(p).some(v => v.dono.startsWith('res-') && !expirada(v, agora))
 }
 
-function remover(v: Vaga): void {
+/** Confere a cada vaga: a remoção é por caminho, que outro pode ter reusado se a trava já não é desta. */
+function remover(v: Vaga, minha: () => boolean): void {
+  conferir(minha)
   removerMelhorEsforco(v.dir)
 }
 
@@ -134,8 +136,7 @@ export async function pegar(
   try {
     return await comTrava(travaDaMaquina(p), LIMITE_TRAVA_MS, minha => {
       const todas = lerVagas(p)
-      conferir(minha)
-      for (const v of todas.filter(x => expirada(x, agora))) remover(v)
+      for (const v of todas.filter(x => expirada(x, agora))) remover(v, minha)
       const vivas = todas.filter(x => !expirada(x, agora))
       const doConta = vivas.filter(v => v.conta === conta)
       if (doConta.some(v => v.dono === dono)) return 'ok'
@@ -150,9 +151,15 @@ export async function pegar(
       // total 0 = sem limite: grava a ocupação no primeiro índice livre, para o status contar e o swap achar a reserva;
       // com as vencidas já removidas, um índice até vivas+1 está livre (sem isso uma falha persistente de gravação não termina)
       const limite = total || doConta.length + 1
-      conferir(minha)
       for (let n = 1; n <= limite; n++) {
-        if (publicarArquivos(join(p.vagas, `${conta}.lock${n}`), { dispatch: dono, desde: String(agora) })) return 'ok'
+        const dir = join(p.vagas, `${conta}.lock${n}`)
+        const reserva = { dispatch: dono, desde: String(agora) }
+        conferir(minha)
+        if (!publicarArquivos(dir, reserva)) continue
+        // Perdida entre conferir e publicar: desfaz.
+        if (!minha()) removerMelhorEsforco(dir)
+        conferir(minha)
+        return 'ok'
       }
       return 'cheio'
     })
@@ -181,9 +188,7 @@ export async function trocar(p: Paths, prov: string, dispatch: string, agora = D
 export async function soltar(p: Paths, dono: string): Promise<void> {
   if (!DONO.test(dono)) throw new Error('dono inválido')
   await comTrava(travaDaMaquina(p), LIMITE_TRAVA_MS, minha => {
-    const doDono = lerVagas(p).filter(v => v.dono === dono)
-    conferir(minha)
-    doDono.forEach(remover)
+    for (const v of lerVagas(p).filter(x => x.dono === dono)) remover(v, minha)
   })
 }
 
@@ -218,11 +223,9 @@ export async function recuperar(
   }
   return comTrava(travaDaMaquina(p), LIMITE_TRAVA_MS, minha => {
     let n = 0
-    const vagas = lerVagas(p)
-    conferir(minha)
-    for (const v of vagas) {
+    for (const v of lerVagas(p)) {
       if (expirada(v, agora) || mortas.has(v.dono)) {
-        remover(v)
+        remover(v, minha)
         n++
       }
     }

@@ -175,6 +175,15 @@ export async function rodarNaFila(o: OpcoesRodar): Promise<number> {
     vagaFila = null
   }
 
+  /** Publica só com a trava na mão: quem a perdeu entre conferir e publicar desfaz. */
+  function publicarVaga(base: string, n: number, fila: string, minha: () => boolean): number | null {
+    if (!minha()) return null
+    const vaga = tomarVaga(base, n, info(fila), vivoPadrao, o.orfao)
+    if (vaga === null || minha()) return vaga
+    soltarVaga(base, vaga)
+    return null
+  }
+
   /**
    * Confere e publica a vaga que falta (a da fila; com ela, a do teto). Roda com a trava da decisão: entre contar e publicar
    * nenhum outro processo publica. Devolve a falta de RAM que segurou o teto, se foi ela.
@@ -188,13 +197,13 @@ export async function rodarNaFila(o: OpcoesRodar): Promise<number> {
     const { certos, ilegiveis } = ocupantes(p, chave, chaveNoModo, vivoPadrao, o.orfao)
     if (!vagaFila) {
       const base = join(p.fila, chave)
-      const vaga = certos + ilegiveis < n && minha() ? tomarVaga(base, n, info(chave), vivoPadrao, o.orfao) : null
+      const vaga = certos + ilegiveis < n ? publicarVaga(base, n, chave, minha) : null
       if (vaga !== null) vagaFila = { chave, base, vaga }
       return null
     }
     // Trocou a fila ou o limite baixou de fato: a vaga segurada (contada em `certos`) não vale mais.
     if (vagaFila.chave !== chave || certos > n) {
-      soltarDaFila()
+      if (minha()) soltarDaFila()
       return null
     }
     // Trava ilegível impede tomar o teto, mas não tira a vaga que já se tem.
@@ -206,7 +215,7 @@ export async function rodarNaFila(o: OpcoesRodar): Promise<number> {
       const recentes = iniciadosRecentes(p, agora(), RECENTE_MS, vivoPadrao, o.orfao)
       if (ram.livre !== null && ram.livre - minimo * recentes < minimo) return { livre: ram.livre, minimo }
     }
-    if (minha()) vagaTeto = tomarVaga(baseTeto, atual.teto, info(TETO), vivoPadrao, o.orfao)
+    vagaTeto = publicarVaga(baseTeto, atual.teto, TETO, minha)
     return null
   }
 

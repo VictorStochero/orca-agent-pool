@@ -236,8 +236,9 @@ export async function adquirir(
 function tentarAdquirir(dir: string, vivo: (pid: number) => boolean, prazoMs: number, marca: string): boolean {
   if (publicar(dir, { pid: process.pid, marca })) return true
   const dono = lerInfo(dir)?.pid ?? null
+  const velha = parada(dir, prazoMs)
   if (dono === null || !vivo(dono)) tirarTravaMorta(dir, dono)
   // O prazo é reconferido dentro da retirada: quem chega em segundo encontra a trava nova e a deixa.
-  else if (parada(dir, prazoMs)) retirarSe(dir, () => parada(dir, prazoMs))
+  else if (velha) retirarSe(dir, () => parada(dir, prazoMs))
   return false
 }

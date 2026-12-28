@@ -154,6 +154,65 @@ test('decisão da fila: quem perde a trava no meio não publica vaga nem apaga a
   }
 })
 
+test('decisão da fila: quem perde a trava entre conferir e publicar desfaz a vaga (fila e teto)', async () => {
+  for (const [alvo, esperado] of [
+    [1, 'outro 0 0'],
+    [2, 'outro 1 0'],
+  ] as const) {
+    const p = paths(tmp())
+    const dir = join(p.fila, '.decisao')
+    let publicacoes = 0
+    const vistas: string[] = []
+    const code = await naFila(p, {
+      // A hora da vaga é lida depois da conferência e antes da publicação.
+      agora: () => {
+        if (existsSync(dir) && ++publicacoes === alvo) tomar(dir)
+        return Date.now()
+      },
+      dormir: async () => {
+        vistas.push(`${lerInfo(dir)?.marca} ${pastas(join(p.fila, 'global')).length} ${pastas(join(p.fila, '_teto')).length}`)
+        retirar(dir)
+      },
+    })
+    assert.deepEqual(vistas, [esperado])
+    assert.equal(code, 0)
+  }
+})
+
+test('decisão da fila: quem perde a trava não devolve a vaga nessa volta', async () => {
+  const p = paths(tmp())
+  const dir = join(p.fila, '.decisao')
+  let leituras = 0
+  const vistas: boolean[] = []
+  const code = await naFila(p, {
+    // Na 2ª decisão o modo muda (a vaga global deixa de valer) e a trava é perdida.
+    lerConfig: () => {
+      if (++leituras === 2) tomar(dir)
+      return leituras < 2 ? fila : { ...fila, modo: 'projeto' }
+    },
+    dormir: async () => {
+      vistas.push(existsSync(join(p.fila, 'global', '1')))
+      retirar(dir)
+    },
+  })
+  assert.deepEqual(vistas, [true])
+  assert.equal(code, 0)
+})
+
+test('quem chega depois de outro recuperar a trava velha deixa a nova', async () => {
+  const dir = join(tmp(), 'lock')
+  alheia(dir, 40)
+  let primeira = true
+  // O outro recupera entre esta tentativa ver a trava velha e retirá-la.
+  const vivo = () => {
+    if (primeira) tomar(dir)
+    primeira = false
+    return true
+  }
+  assert.equal(await adquirir(dir, 100, vivo, 30_000), false)
+  assert.equal(lerInfo(dir)?.marca, 'outro')
+})
+
 test('config: quem perde a trava no meio não grava nem apaga a do outro', async () => {
   const p = paths(tmp())
   const dir = `${p.config}.lock`
@@ -181,6 +240,24 @@ test('pool de agentes: quem perde a trava no meio não reserva nem apaga a do ou
     },
   })
   assert.equal(await pegar(p, cfg([a]), 'a', 'ctx_1'), 'cheio')
+  assert.deepEqual(
+    readdirSync(p.vagas).filter(n => /\.lock\d+$/.test(n)),
+    [],
+  )
+  assert.equal(lerInfo(dir)?.marca, 'outro')
+})
+
+test('pool de agentes: quem perde a trava entre conferir e reservar desfaz a reserva', async () => {
+  const p = paths(tmp())
+  const dir = join(p.vagas, '.maquina')
+  // `desde` é formatado depois da conferência e antes da publicação.
+  const agora = {
+    toString: () => {
+      tomar(dir)
+      return '1'
+    },
+  } as unknown as number
+  assert.equal(await pegar(p, cfg([conta('a')]), 'a', 'ctx_1', agora), 'cheio')
   assert.deepEqual(
     readdirSync(p.vagas).filter(n => /\.lock\d+$/.test(n)),
     [],
