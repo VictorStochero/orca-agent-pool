@@ -746,10 +746,12 @@ test('stderr fechado pelo leitor não troca o código de saída do teste', async
   const main = join(import.meta.dirname, '..', 'src', 'cli', 'main.ts')
   const script = 'setTimeout(() => process.exit(3), 300)'
   const home = arquivos(tmp(), { 'orca-falso': '' })
+  // Caminho real, achado antes de trocar o HOME: o `node` do PATH pode ser um wrapper que depende dele.
+  const node = spawnSync('node', ['-p', 'process.execPath'], { encoding: 'utf8' }).stdout.trim()
   const filho = spawn(
     process.execPath,
     // Neto `node`, não execPath: o CLI limpa ELECTRON_RUN_AS_NODE e, no `orca plugin test`, abriria o app.
-    ['--experimental-strip-types', '--no-warnings', main, 'test', '--', 'node', '-e', script],
+    ['--experimental-strip-types', '--no-warnings', main, 'test', '--', node, '-e', script],
     {
       cwd: tmp(),
       // Sem bit de execução: nada chama o Orca instalado (um caminho ausente cairia nele).
