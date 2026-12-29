@@ -10,7 +10,7 @@ import { atualizarConfig, carregar } from '../src/core/config.ts'
 import { aplicar } from '../src/core/config-chaves.ts'
 import { type OpcoesRodar, rodarNaFila } from '../src/core/fila/rodar.ts'
 import { paths } from '../src/core/paths.ts'
-import { pegar, recuperar } from '../src/core/pool/vagas.ts'
+import { pegar, recuperar, soltar } from '../src/core/pool/vagas.ts'
 import type { ConfigFila } from '../src/core/tipos.ts'
 import {
   adquirir,
@@ -536,6 +536,30 @@ test('conta sem limite: sobra que completa 5 s entre as duas leituras não segur
   prender(t, gatilho, Number.POSITIVE_INFINITY, () => envelhecer(dir, 60))
   assert.equal(await pegar(p, semLimite, 'a', 'ctx_1'), 'ok')
   assert.equal(donoDe(p, 'a.lock2'), 'ctx_1')
+})
+
+for (const [nome, config] of [
+  ['conta com vagas 1', uma],
+  ['conta sem limite com teto 1', cfg([conta('a', { vagas: 0 })], { teto: 1 })],
+] as const) {
+  test(`${nome}: sobra presa não toma a vaga, e o limite continua valendo`, async t => {
+    const p = paths(tmp())
+    prender(t, reserva(p, 60))
+    assert.equal(await pegar(p, config, 'a', 'ctx_1'), 'ok')
+    assert.equal(donoDe(p, 'a.lock2'), 'ctx_1')
+    assert.equal(await pegar(p, config, 'a', 'ctx_2'), 'cheio')
+  })
+}
+
+test('sem sobra: cheia dá cheio, e o buraco no índice 1 é o usado', async () => {
+  const p = paths(tmp())
+  const duas = cfg([conta('a', { vagas: 2 })])
+  assert.equal(await pegar(p, duas, 'a', 'ctx_1'), 'ok')
+  assert.equal(await pegar(p, duas, 'a', 'ctx_2'), 'ok')
+  assert.equal(await pegar(p, duas, 'a', 'ctx_3'), 'cheio')
+  await soltar(p, 'ctx_1')
+  assert.equal(await pegar(p, duas, 'a', 'ctx_3'), 'ok')
+  assert.equal(donoDe(p, 'a.lock1'), 'ctx_3')
 })
 
 test('fila, limite 1: a devolução que falha uma vez é tentada de novo, sem esperar por si', async t => {

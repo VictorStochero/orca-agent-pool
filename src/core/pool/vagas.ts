@@ -151,9 +151,9 @@ export async function pegar(
       }
       if (total > 0 && (oc.porConta.get(conta) ?? 0) >= total) return 'cheio'
       if (c.pool.ramMinGb > 0 && ramGb !== null && ramGb < c.pool.ramMinGb) return 'memoria'
-      // total 0 = sem limite: grava a ocupação no primeiro índice livre, para o status contar e o swap achar a reserva;
-      // um índice até pastas lidas+1 está livre, mesmo com vencida que não saiu (sem limite, uma falha de gravação não termina)
-      const limite = total || todas.filter(v => v.conta === conta).length + 1
+      // O limite já foi conferido por `oc`: o índice só precisa estar livre, e até pastas lidas+1 há um, mesmo com sobra que
+      // não saiu (sem teto de tentativas, uma falha de gravação não termina). Sem limite também grava, para o status e o swap.
+      const limite = todas.filter(v => v.conta === conta).length + 1
       for (let n = 1; n <= limite; n++) {
         const dir = join(p.vagas, `${conta}.lock${n}`)
         const reserva = { dispatch: dono, desde: String(agora) }
