@@ -68,15 +68,18 @@ const semNosso = (g: Json, a: AgenteHook): Json[] => {
 
 /**
  * O nosso grupo entra no lugar da primeira entrada nossa, no mesmo grupo e índice (o Codex guarda a confiança dos terceiros
- * pelo índice); sem nenhuma, vai ao fim. Entradas de terceiros dentro do grupo nosso ficam.
+ * pelo índice); sem nenhuma, vai ao fim. Entradas de terceiros dentro do grupo nosso ficam; se o matcher mudou, a nossa sai para
+ * um grupo próprio, sem alargar o do terceiro.
  */
 function comNosso(grupos: unknown[], a: AgenteHook, novo: Json): unknown[] {
   let colocado = false
   const depois = grupos.flatMap((g): unknown[] => {
     if (!temNosso(g, a)) return [g]
     if (colocado) return semNosso(g, a)
+    const misto = !g.hooks.every((h: Json) => ehNosso(h, a))
+    if (misto && novo.matcher !== undefined && g.matcher !== novo.matcher) return semNosso(g, a)
     colocado = true
-    if (g.hooks.every((h: Json) => ehNosso(h, a))) return [novo]
+    if (!misto) return [novo]
     return [{ ...g, hooks: g.hooks.map((h: Json) => (ehNosso(h, a) ? novo.hooks[0] : h)) }]
   })
   if (!colocado) depois.push(novo)
