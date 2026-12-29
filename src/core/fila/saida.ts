@@ -44,6 +44,8 @@ function contarTeamcity(linha: string): Contagem | null {
 /** Marca por teste no começo da linha (Pest/Collision, vitest/jest): ✓ ✔ passou; ⨯ × ✕ ✗ falhou. */
 function contarMarca(linha: string): Contagem | null {
   const ch = [...linha][0]
+  // Os conjuntos também têm os símbolos do compacto: no começo de um texto, "." "F" "E" são palavra, não marca.
+  if ('.FE'.includes(ch)) return null
   if (PASSOU.has(ch)) return { passou: 1, falhou: 0, feitos: 1 }
   return FALHOU.has(ch) ? { passou: 0, falhou: 1, feitos: 1 } : null
 }
