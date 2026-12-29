@@ -142,7 +142,7 @@ export function carregar(p: Paths): Config {
  */
 export async function atualizarConfig(p: Paths, fn: (c: Config) => Config, inicial?: () => Config | null): Promise<Config> {
   try {
-    return await comTrava(travaDaConfig(p), LIMITE_TRAVA_MS, () => transformar(p, fn, inicial))
+    return await comTrava(travaDaConfig(p), LIMITE_TRAVA_MS, minha => transformar(p, minha, fn, inicial))
   } catch (erro) {
     return trocarTravaOcupada(erro)
   }
@@ -161,9 +161,11 @@ function travaDaConfig(p: Paths): string {
 
 const configOcupada = () => new ErroConfig([{ chave: 'config', codigo: 'config_ocupada' }], 'outra gravação da config em andamento')
 
-function transformar(p: Paths, fn: (c: Config) => Config, inicial?: () => Config | null): Config {
+function transformar(p: Paths, minha: () => boolean, fn: (c: Config) => Config, inicial?: () => Config | null): Config {
   const base = existsSync(p.config) ? carregar(p) : (inicial?.() ?? carregar(p))
   const novo = fn(base)
+  // Passou do prazo e outro entrou: gravar agora apagaria a gravação dele.
+  if (!minha()) throw new TravaOcupada()
   gravar(novo, p)
   return novo
 }

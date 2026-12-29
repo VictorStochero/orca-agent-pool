@@ -1,6 +1,8 @@
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Paths } from '../paths.ts'
 import {
+  emUso,
   type Filho,
   type InfoTrava,
   lerInfo,
@@ -57,18 +59,44 @@ export function tomarVaga(
   return null
 }
 
-/** Há vaga em 1..n de `base` sem dono vivo? Só olha, não toma. */
-export function temVagaLivre(
+/**
+ * Travas em uso de `base`, em qualquer índice (o limite pode ter baixado com índices altos ocupados). A de `info.json` ilegível
+ * entra vazia, sem `pid`: não se sabe de quem é.
+ */
+export function vivas(
   base: string,
-  n: number,
   vivo: (pid: number) => boolean = vivoPadrao,
   orfao: (f: Filho) => boolean = orfaoEmCache,
-): boolean {
-  for (let i = 1; i <= n; i++) {
-    const info = lerInfo(join(base, String(i)))
-    if (!info || !travaViva(info, vivo, orfao)) return true
+): Partial<InfoTrava>[] {
+  return pastas(base).flatMap(v => {
+    const dir = join(base, v)
+    const info = lerInfo(dir)
+    if (!info) return emUso(dir) ? [{}] : []
+    return travaViva(info, vivo, orfao) ? [info] : []
+  })
+}
+
+/**
+ * Testes que gastam vaga na fila `chave`. `certos`: os vivos da pasta dela e os travados em outra que são dela pelo `chaveDe`
+ * (modo atual). `ilegiveis`: as travas sem dono legível, de qualquer pasta, que podem ser desta fila.
+ */
+export function ocupantes(
+  p: Paths,
+  chave: string,
+  chaveDe: (info: Partial<InfoTrava>) => string,
+  vivo: (pid: number) => boolean = vivoPadrao,
+  orfao: (f: Filho) => boolean = orfaoEmCache,
+): { certos: number; ilegiveis: number } {
+  let certos = 0
+  let ilegiveis = 0
+  for (const fila of pastas(p.fila)) {
+    if (fila === TETO) continue
+    for (const info of vivas(join(p.fila, fila), vivo, orfao)) {
+      if (info.pid === undefined) ilegiveis++
+      else if (fila === chave || chaveDe(info) === chave) certos++
+    }
   }
-  return false
+  return { certos, ilegiveis }
 }
 
 /** Testes da máquina que seguraram o teto há menos de `janelaMs`: ainda crescendo, a RAM livre não os reflete. */
@@ -79,19 +107,17 @@ export function iniciadosRecentes(
   vivo: (pid: number) => boolean = vivoPadrao,
   orfao: (f: Filho) => boolean = orfaoEmCache,
 ): number {
-  const base = join(p.fila, TETO)
-  let n = 0
-  for (const v of pastas(base)) {
-    const info = lerInfo(join(base, v))
-    // Sem `filho` o teste acabou de pegar o teto e está prestes a lançar.
-    const inicio = info?.filho?.inicio ?? info?.inicio
-    if (info && inicio !== undefined && agora - inicio < janelaMs && travaViva(info, vivo, orfao)) n++
-  }
-  return n
+  // Sem `filho` o teste acabou de pegar o teto e está prestes a lançar.
+  // A de info ilegível conta como recente.
+  const travas = vivas(join(p.fila, TETO), vivo, orfao)
+  return travas.filter(i => i.pid === undefined || agora - (i.filho?.inicio ?? i.inicio ?? 0) < janelaMs).length
 }
 
-export function soltarVaga(base: string, vaga: number): void {
-  retirar(join(base, String(vaga)))
+/** Falso se a pasta da vaga continua em disco (arquivo preso): quem chama tenta de novo. */
+export function soltarVaga(base: string, vaga: number): boolean {
+  const dir = join(base, String(vaga))
+  retirar(dir)
+  return !existsSync(dir)
 }
 
 /** Apaga registros de espera de processos que morreram. */

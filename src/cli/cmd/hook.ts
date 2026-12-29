@@ -1,9 +1,10 @@
 import { resolve } from 'node:path'
 import { carregar } from '../../core/config.ts'
-import { decidir, decidirArquivo } from '../../core/hook/decisao.ts'
+import { type Decisao, decidir, decidirArquivo } from '../../core/hook/decisao.ts'
 import { caminhoLancador } from '../../core/lancador.ts'
 import { expandirHome } from '../../core/paths.ts'
 import { temReservaViva } from '../../core/pool/vagas.ts'
+import { TOOL_MCP } from '../../hooks/claude.ts'
 import { type Ctx, caminhos, Uso } from '../ctx.ts'
 import { textosPara } from '../textos.ts'
 
@@ -77,6 +78,26 @@ export function arquivosEditadosDe(entrada: unknown): string[] {
   return []
 }
 
+const texto = (v: unknown): string => (typeof v === 'string' ? v : '')
+/** Lista vira linha de comando; o apóstrofo vira aspas duplas para nada sair de dentro das simples. */
+const linha = (v: unknown): string => {
+  if (!Array.isArray(v) || !v.every(a => typeof a === 'string')) return texto(v)
+  return v.map(a => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, '"')}'`)).join(' ')
+}
+
+/** Ferramenta MCP de teste ou de execução: o comando pedido como texto, a pasta e o arquivo; null = outra ferramenta. */
+function chamadaMcp(entrada: EntradaHook) {
+  const nome = TOOL_MCP.exec(entrada?.tool_name ?? '')
+  if (!nome) return null
+  const e = entrada?.tool_input ?? {}
+  return {
+    teste: nome[1] !== undefined,
+    comando: [linha(e.command ?? e.cmd ?? e.bin ?? e.action), linha(e.args)].filter(Boolean).join(' '),
+    pasta: texto(e.path) || texto(e.cwd),
+    arquivo: texto(e.file),
+  }
+}
+
 function responderNegado(ctx: Ctx, agente: 'claude' | 'codex' | 'antigravity' | 'gemini', mensagem: string): number {
   if (agente === 'claude') {
     ctx.err(mensagem)
@@ -119,15 +140,19 @@ export async function hook(ctx: Ctx, args: string[]): Promise<number> {
     }
   }
 
-  const comando = comandoDe(entrada)
+  const mcp = chamadaMcp(entrada)
+  const comando = mcp ? mcp.comando : comandoDe(entrada)
   if (comando !== null) {
-    const d = decidir({
-      comando,
-      reservaViva: temReservaViva(p, ctx.agora()),
-      home: ctx.home,
-      configDirs,
-      cwd: cwdDe(entrada, ctx.cwd, ctx.home),
-    })
+    // Ferramenta de teste é teste pelo nome: nada nos argumentos libera a suíte.
+    const d: Decisao = mcp?.teste
+      ? { permitir: false, motivo: 'teste' }
+      : decidir({
+          comando,
+          reservaViva: temReservaViva(p, ctx.agora()),
+          home: ctx.home,
+          configDirs,
+          cwd: mcp?.pasta ? resolve(ctx.cwd, expandirHome(mcp.pasta, ctx.home)) : cwdDe(entrada, ctx.cwd, ctx.home),
+        })
     if (!d.permitir) {
       // O lançador não está no PATH dos agentes: a sugestão usa o caminho absoluto.
       const lancador = caminhoLancador(p.bin).replace(/\\/g, '/')
@@ -140,7 +165,9 @@ export async function hook(ctx: Ctx, args: string[]): Promise<number> {
             ? t.hookConfigNegada
             : d.motivo === 'arquivo'
               ? t.hookArquivoProtegido(d.trecho ?? comando)
-              : t.hookNegado(lancador, d.trecho ?? comando, prefixo)
+              : mcp
+                ? t.hookTesteMcp(lancador, mcp.pasta, mcp.arquivo, prefixo)
+                : t.hookNegado(lancador, d.trecho ?? comando, prefixo)
       return responderNegado(ctx, agente, mensagem)
     }
   }

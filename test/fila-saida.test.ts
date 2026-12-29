@@ -148,6 +148,52 @@ test('marcas mistas: ✓ e ✔ passaram, ⨯ × ✕ ✗ falharam', () => {
   assert.deepEqual(contagem('  ✓ a\n  ✔ b\n  ⨯ c\n  × d\n  ✕ e\n  ✗ f\n'), [2, 4, 6, null])
 })
 
+const formas = (l: string) => [`${l}\n`, `    ${l}\n`, `\u001b[31m${l}\u001b[0m\n`]
+
+for (const l of ['EOF', 'E)', 'FALHA x', 'Error: x', 'Fila: 2 à espera', '... mais 3', '.env']) {
+  for (const forma of formas(l)) {
+    test(`texto que começa com letra ou ponto não é marca: ${JSON.stringify(forma)}`, () => {
+      assert.deepEqual(contagem(forma), [null, null, null, null])
+    })
+  }
+}
+
+test('linha só de símbolos continua contando: E, F e ... sozinhos', () => {
+  for (const [l, esperado] of [
+    ['E', [0, 1, 1, null]],
+    ['F', [0, 1, 1, null]],
+    ['...', [3, 0, 3, null]],
+  ] as const) {
+    for (const forma of formas(l)) assert.deepEqual(contagem(forma), esperado, JSON.stringify(forma))
+  }
+  assert.deepEqual(contagem('....\n', 'F\n'), [4, 1, 5, null])
+})
+
+test('suíte que escreve "ok", com heredoc na saída, fica sem número', () => {
+  assert.deepEqual(contagem('ok um caso: cat <<EOF\nssh h\nEOF\nok outro\n'), [null, null, null, null])
+})
+
+test('EOF partido no chunk fica sem número depois que a linha fecha', () => {
+  assert.deepEqual(contagem('EO', 'F\n'), [null, null, null, null])
+})
+
+test('seção de falhas do pytest não soma ao progresso', () => {
+  const saida = 'tests/test_a.py .F   [100%]\nE   assert 1 == 2\nFAILED tests/test_a.py::b\n'
+  assert.deepEqual(contagem(saida), [null, null, null, null])
+})
+
+test('seção de falhas do jest não soma ao progresso', () => {
+  assert.deepEqual(contagem('  ✓ a\n  ✕ b\nFAIL src/a.test.js\nExpected: 1\n'), [1, 1, 2, null])
+})
+
+test('seção de falhas do vitest não soma ao progresso', () => {
+  assert.deepEqual(contagem(' ✓ a\n × b\n FAIL  src/a.test.ts > b\nError: x\n'), [1, 1, 2, null])
+})
+
+test('seção de falhas do PHPUnit não soma ao progresso', () => {
+  assert.deepEqual(contagem('.F  2 / 2 (100%)\nFailed asserting that false is true.\nFAILURES!\n'), [1, 1, 2, 2])
+})
+
 test('compacto ..F..E.s em pedaços: passou 5, falhou 2, s não conta em nenhum', () => {
   const a = acompanharSaida(() => 1)
   a.receber('out', Buffer.from('..F'))

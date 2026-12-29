@@ -14,6 +14,7 @@ import { paths } from '../src/core/paths.ts'
 import { lerVagas, pegar } from '../src/core/pool/vagas.ts'
 import { hashes } from '../src/core/skill.ts'
 import type { OrcaCli } from '../src/core/tipos.ts'
+import { claude } from '../src/hooks/claude.ts'
 import { envCasa, guardarCasaReal } from './helpers/casa.ts'
 import { cfg, conta } from './helpers/pool.ts'
 
@@ -399,9 +400,7 @@ describe('second, measure e doctor', () => {
       join(home, '.claude', 'settings.json'),
       JSON.stringify({
         hooks: {
-          PreToolUse: [
-            { matcher: 'Bash|PowerShell|Edit|Write', hooks: [{ type: 'command', command: `"${caminhoLancador(lancador)}" hook claude` }] },
-          ],
+          PreToolUse: [claude.grupo(caminhoLancador(lancador))],
         },
       }),
     )
@@ -680,6 +679,77 @@ describe('hook', () => {
     })
     assert.equal(codexPatch.code, 0)
     assert.equal(JSON.parse(codexPatch.out).hookSpecificOutput.permissionDecision, 'deny')
+  })
+})
+
+describe('hook: ferramentas MCP de teste e de execução', () => {
+  const chamar = (tool_name: string, tool_input: unknown, agente = 'claude') =>
+    rodar(novoHome(), ['hook', agente], { stdin: JSON.stringify({ tool_name, tool_input }) })
+  const NA_FILA = /agent-pool(\.cmd)?" test -- <comando de teste>/
+
+  it('ferramenta de teste de qualquer servidor é negada com a orientação da fila', async () => {
+    for (const nome of ['mcp__qualquer__test', 'mcp__plugin_x_y__run_tests', 'mcp__ci__run-test']) {
+      const r = await chamar(nome, { filter: '--list-tests' })
+      assert.equal(r.code, 2, nome)
+      assert.match(r.err, NA_FILA)
+      assert.doesNotMatch(r.err, /Pasta|Arquivo/)
+    }
+    const r = await chamar('mcp__qualquer__test', { path: '/proj', file: 'tests/A.php' })
+    assert.match(r.err, /Pasta: `\/proj`.*Arquivo: `tests\/A\.php`/)
+    const codex = await chamar('mcp__qualquer__test', {}, 'codex')
+    assert.equal(JSON.parse(codex.out).hookSpecificOutput.permissionDecision, 'deny')
+  })
+
+  it('ferramenta de execução com comando de teste, em texto ou em lista, é negada', async () => {
+    for (const entrada of [
+      { command: 'php artisan test' },
+      { cmd: 'cd api && npm test' },
+      { command: 'pytest', args: ['-q'] },
+      { command: ['bash', '-lc', 'npm test'] },
+      { args: ['php', 'artisan', 'test'] },
+      { action: 'artisan', args: ['test', '--filter=a b'] },
+      { action: 'composer', args: ['run', 'test'] },
+      { action: 'vendor_run', bin: 'pest' },
+    ]) {
+      const r = await chamar('mcp__srv__exec', entrada)
+      assert.equal(r.code, 2, JSON.stringify(entrada))
+      assert.match(r.err, NA_FILA)
+    }
+  })
+
+  it('migração, instalação, consulta de pacote e entrada sem comando legível passam', async () => {
+    for (const entrada of [
+      { command: 'php artisan migrate' },
+      { action: 'artisan', args: ['migrate'] },
+      { command: 'composer require pestphp/pest' },
+      { command: 'npm view jest' },
+      { action: 'composer', args: ['show', 'phpunit/phpunit'] },
+      { action: 'artisan', args: ['tinker', "--execute=echo 'a'; php artisan test"] },
+      {},
+      { action: 'artisan' },
+      { command: '' },
+      { command: 3 },
+      { args: ['test', 1] },
+      { outro: 'npm test' },
+      'npm test',
+      null,
+    ]) {
+      const r = await chamar('mcp__srv__exec', entrada)
+      assert.deepEqual([r.code, r.err], [0, ''], JSON.stringify(entrada))
+    }
+    assert.equal((await rodar(novoHome(), ['hook', 'claude'], { stdin: '{"tool_name":"mcp__srv__exec"}' })).code, 0)
+  })
+
+  it('a proteção de configuração vale na ferramenta de execução, com a pasta da chamada', async () => {
+    const home = novoHome()
+    const r = await rodar(home, ['hook', 'claude'], {
+      stdin: JSON.stringify({
+        tool_name: 'mcp__srv__run_command',
+        tool_input: { command: 'echo {} > settings.json', cwd: join(home, '.claude') },
+      }),
+    })
+    assert.equal(r.code, 2)
+    assert.match(r.err, /arquivo protegido/)
   })
 })
 

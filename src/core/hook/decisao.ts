@@ -284,6 +284,13 @@ function substituicoes(s: string): string[] {
   return [...sem.matchAll(/\$\(([^)]*)\)|`([^`]*)`?/g)].map(m => m[1] ?? m[2])
 }
 
+/** Opções antes do subcomando (`artisan --env=testing test`, `composer -d api test`) não mudam o que roda. */
+function semOpcoes(args: string[]): string[] {
+  let i = 0
+  while (args[i]?.startsWith('-')) i += /^(--env|-d|--working-dir|--timeout)$/.test(args[i]) ? 2 : 1
+  return args.slice(i)
+}
+
 /** O trecho (já em palavras, sem atribuições) roda teste ou mexe no banco de teste? */
 function ehTeste(t: string[]): boolean {
   let i = 0
@@ -292,24 +299,30 @@ function ehTeste(t: string[]): boolean {
   else if (base(t[i] ?? '') === 'pnpm' && ['exec', 'dlx'].includes(t[i + 1])) i += 2
   else if (base(t[i] ?? '') === 'bundle' && t[i + 1] === 'exec') i += 2
   const programa = base(t[i] ?? '')
-  const args = t.slice(i + 1)
+  let args = t.slice(i + 1)
   const teste = /^test(:[\w:-]+)?$/
-  if (['pytest', 'py.test', 'vitest', 'jest', 'rspec', 'phpunit', 'pest'].includes(programa)) return true
+  if (['pytest', 'py.test', 'vitest', 'jest', 'rspec', 'phpunit', 'pest', 'paratest'].includes(programa)) return true
   if (programa === 'cargo') return args[0] === 'test' || args[0] === 'nextest'
   if (['go', 'dotnet'].includes(programa)) return args[0] === 'test'
-  if (programa === 'artisan') return args[0] === 'test'
+  if (programa === 'artisan') return ehTeste(['php', 'artisan', ...args])
   // Invólucros de container: o teste está em algum sufixo (`docker compose exec app php artisan test`).
   if (['docker', 'docker-compose', 'podman', 'ddev'].includes(programa)) return args.some((_, k) => ehTeste(args.slice(k)))
   if (['npm', 'pnpm'].includes(programa) && args[0] === 't') return true
-  if (programa === 'sail') return args[0] === 'test' || args[0] === 'pest'
-  if (programa === 'composer') return teste.test(args[0] === 'run' || args[0] === 'run-script' ? (args[1] ?? '') : (args[0] ?? ''))
+  if (['sail', 'lerd', 'herd', 'valet'].includes(programa)) return args[0] === 'test' || args[0] === 'pest' || ehTeste(args)
+  if (programa === 'composer') {
+    const [sub = '', ...resto] = semOpcoes(args)
+    if (sub === 'exec') return ehTeste(semOpcoes(resto))
+    return teste.test(sub === 'run' || sub === 'run-script' ? (semOpcoes(resto)[0] ?? '') : sub)
+  }
   if (['npm', 'pnpm', 'yarn', 'bun'].includes(programa)) return teste.test(args[0] === 'run' ? (args[1] ?? '') : (args[0] ?? ''))
   const resto = args.join(' ')
   if (programa === 'php') {
-    if (/(^|\/)(pest|phpunit)$/.test(args[0] ?? '')) return true
+    while (args[0]?.startsWith('-d')) args = args.slice(args[0] === '-d' ? 2 : 1)
+    if (/(^|\/)(pest|phpunit|paratest)$/.test(args[0] ?? '')) return true
     if (!/artisan$/.test(args[0] ?? '')) return false
-    if (args[1] === 'test') return true
-    const banco = /^(migrate(:[\w-]+)?|db:(wipe|seed))$/.test(args[1] ?? '')
+    const sub = semOpcoes(args.slice(1))[0] ?? ''
+    if (sub === 'test') return true
+    const banco = /^(migrate(:[\w-]+)?|db:(wipe|seed))$/.test(sub)
     return (
       banco && (/--env(=|\s+)testing(\s|$)/.test(resto) || /--database(=|\s+)([\w.-]*[_.-])?test(ing)?([_.-][\w.-]*)?(\s|$)/.test(resto))
     )

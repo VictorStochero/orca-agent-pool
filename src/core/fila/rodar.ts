@@ -1,11 +1,12 @@
 import type { ChildProcess } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { constants } from 'node:os'
 import { join } from 'node:path'
 import { lancar, separarAtribuicoes } from '../executavel.ts'
 import type { Paths } from '../paths.ts'
 import { ramLivreGb } from '../pool/memoria.ts'
 import type { ConfigFila, OrcaCli } from '../tipos.ts'
-import { anotar, esperar, type InfoTrava, publicar, removerMelhorEsforco, vivoPadrao } from '../trava.ts'
+import { anotar, comTrava, esperar, type InfoTrava, lerInfo, publicar, removerMelhorEsforco, TravaOcupada, vivoPadrao } from '../trava.ts'
 import { detectarExecutor, type Executor } from './executores.ts'
 import { registrarMedida } from './historico.ts'
 import { contarListagem, planoDeListagem } from './listagem.ts'
@@ -13,8 +14,13 @@ import { aquecerOrfaos } from './orfao.ts'
 import { comLimpezaDeBancos, limitarProcessos } from './processos.ts'
 import { chaveFila, detectarRecurso, nomeProjeto } from './recurso.ts'
 import { acompanharSaida } from './saida.ts'
-import { iniciadosRecentes, limparTravasMortas, soltarVaga, TETO, temVagaLivre, tomarVaga } from './travas.ts'
+import { iniciadosRecentes, limparTravasMortas, ocupantes, soltarVaga, TETO, tomarVaga, vivas } from './travas.ts'
 
+/** Trava curta que serializa contar, conferir e publicar vaga; o "." a esconde de `pastas()`. */
+const DECISAO = '.decisao'
+const LIMITE_DECISAO_MS = 500
+/** A decisão é síncrona e dura ms: parada há tanto, é de dono suspenso ou de pid reaproveitado. */
+const PRAZO_DECISAO_MS = 30_000
 const POLL_MS = 250
 const GRAVAR_SAIDA_MS = 1000
 const DRENAR_SAIDA_MS = 500
@@ -45,7 +51,7 @@ export type OpcoesRodar = {
   orfao?: (f: { pid: number; inicio: number }) => boolean
   /** Consulta dos órfãos antes de ler as travas; padrão: `aquecerOrfaos` (nada, se `orfao` vier injetado). */
   aquecer?: () => Promise<void>
-  /** Relê vagas e teto a cada volta da espera (a chave e o modo do início ficam); padrão: `config`, sem reler. */
+  /** Relê modo, vagas e teto a cada volta da espera; padrão: `config`, sem reler. */
   lerConfig?: () => ConfigFila
   /** Orca para ler a RAM livre quando `fila.ram_min` > 0; sem ele (e sem `ramLivre`) o portão não bloqueia. */
   orca?: OrcaCli
@@ -81,14 +87,13 @@ export async function rodarNaFila(o: OpcoesRodar): Promise<number> {
   }
   const recurso = detectarRecurso(o.dir, envTeste, executor)
   const projeto = nomeProjeto(o.dir)
-  const chave = chaveFila(config.modo, recurso, projeto)
-  const base = join(p.fila, chave)
+  const chaveDe = (c: ConfigFila) => chaveFila(c.modo, recurso, projeto)
   const baseTeto = join(p.fila, TETO)
   // Modo banco: 1 vaga por banco de teste, senão dois runs derrubam os bancos paralelos um do outro; sem banco (geral, container) vale fila.vagas.
   const ehBanco = recurso !== 'geral' && !recurso.startsWith('container ')
   const vagasDe = (c: ConfigFila) => {
-    if (config.modo === 'projeto') return c.vagasPorProjeto
-    return config.modo === 'banco' && ehBanco ? 1 : c.vagas
+    if (c.modo === 'projeto') return c.vagasPorProjeto
+    return c.modo === 'banco' && ehBanco ? 1 : c.vagas
   }
   let atual = config
   /** Config ilegível ou inválida: fica a última lida. */
@@ -156,72 +161,145 @@ export async function rodarNaFila(o: OpcoesRodar): Promise<number> {
   }
   const lerRam = o.ramLivre ?? (o.orca ? () => ramLivreGb(o.orca!) : async () => null)
   let leitura: { em: number; livre: number | null } | null = null
-  /** Bloqueio por RAM (null = livre para seguir): a livre, descontado o mínimo de cada teste iniciado há menos de 60 s, precisa cobrir o mínimo. */
-  async function faltaRam(): Promise<{ livre: number; minimo: number } | null> {
-    const minimo = atual.ramMinGb ?? 0
-    if (!(minimo > 0)) return null
-    // Teto cheio: a vaga não sai de qualquer jeito, e a leitura da RAM (orca diagnostics) é cara.
-    if (!temVagaLivre(baseTeto, atual.teto, vivoPadrao, o.orfao)) return null
+  /** RAM livre para a decisão desta volta, lida fora da trava (orca diagnostics é lento); null sem mínimo ou com o teto cheio. */
+  async function medirRam(): Promise<typeof leitura> {
+    if (!((atual.ramMinGb ?? 0) > 0) || vivas(baseTeto, vivoPadrao, o.orfao).length >= atual.teto) return null
     if (!leitura || agora() - leitura.em >= RAM_CACHE_MS) leitura = { em: agora(), livre: await lerRam() }
-    const { livre } = leitura
-    if (livre === null) return null
-    const recentes = iniciadosRecentes(p, agora(), RECENTE_MS, vivoPadrao, o.orfao)
-    return livre - minimo * recentes >= minimo ? null : { livre, minimo }
+    return leitura
   }
 
-  /** Pega uma vaga em `dir` esperando a vez (e a RAM, se `comRam`); null se o tempo estourar ou vier sinal. */
-  async function pegar(dir: string, n: () => number, nome: string, comRam = false): Promise<number | null> {
-    let avisou = false
+  let vagaFila = null as { chave: string; base: string; vaga: number } | null
+  let vagaTeto = null as number | null
+
+  /** Vagas devolvidas cuja pasta não saiu: têm o pid deste processo e contariam contra ele. */
+  const presas: { base: string; vaga: number }[] = []
+
+  const devolver = ({ base, vaga }: { base: string; vaga: number }) => {
+    if (!soltarVaga(base, vaga)) presas.push({ base, vaga })
+  }
+
+  const insistir = () => {
+    for (const v of presas.splice(0)) {
+      const dir = join(v.base, String(v.vaga))
+      const dono = lerInfo(dir)?.pid
+      // Só apaga com o próprio pid lido. Ilegível pode já ser de outro: fica na lista (a própria sai pelo prazo de `emUso`).
+      // Pasta que sumiu ou com o pid de outro: esquece.
+      if (dono === process.pid) devolver(v)
+      else if (dono === undefined && existsSync(dir)) presas.push(v)
+    }
+  }
+
+  const soltarDaFila = () => {
+    if (vagaFila) devolver(vagaFila)
+    vagaFila = null
+  }
+
+  /** Publica só com a trava na mão: quem a perdeu entre conferir e publicar desfaz. */
+  function publicarVaga(base: string, n: number, fila: string, minha: () => boolean): number | null {
+    if (!minha()) return null
+    const vaga = tomarVaga(base, n, info(fila), vivoPadrao, o.orfao)
+    // Presa que ficou vazia e foi retomada volta a ser vaga em uso: não se tenta mais apagar.
+    const retomada = presas.findIndex(v => v.base === base && v.vaga === vaga)
+    if (retomada >= 0) presas.splice(retomada, 1)
+    if (vaga === null || minha()) return vaga
+    devolver({ base, vaga })
+    return null
+  }
+
+  /**
+   * Confere e publica a vaga que falta (a da fila; com ela, a do teto). Roda com a trava da decisão: entre contar e publicar
+   * nenhum outro processo publica. Devolve a falta de RAM que segurou o teto, se foi ela.
+   */
+  function decidir(ram: typeof leitura, minha: () => boolean): { livre: number; minimo: number } | null {
+    if (sinal) return null
+    reler()
+    const chave = chaveDe(atual)
+    const n = vagasDe(atual)
+    const chaveNoModo = (i: Partial<InfoTrava>) => chaveFila(atual.modo, i.recurso ?? '', i.projeto ?? '')
+    const { certos, ilegiveis } = ocupantes(p, chave, chaveNoModo, vivoPadrao, o.orfao)
+    if (!vagaFila) {
+      const base = join(p.fila, chave)
+      const vaga = certos + ilegiveis < n ? publicarVaga(base, n, chave, minha) : null
+      if (vaga !== null) vagaFila = { chave, base, vaga }
+      return null
+    }
+    // Trocou a fila ou o limite baixou de fato: a vaga segurada (contada em `certos`) não vale mais.
+    if (vagaFila.chave !== chave || certos > n) {
+      if (minha()) soltarDaFila()
+      return null
+    }
+    // Trava ilegível impede tomar o teto, mas não tira a vaga que já se tem.
+    if (certos + ilegiveis > n || vivas(baseTeto, vivoPadrao, o.orfao).length >= atual.teto) return null
+    const minimo = atual.ramMinGb ?? 0
+    if (minimo > 0) {
+      // Teto cheio na hora de ler: sem leitura desta volta não se toma a vaga.
+      if (!ram) return null
+      const recentes = iniciadosRecentes(p, agora(), RECENTE_MS, vivoPadrao, o.orfao)
+      if (ram.livre !== null && ram.livre - minimo * recentes < minimo) return { livre: ram.livre, minimo }
+    }
+    vagaTeto = publicarVaga(baseTeto, atual.teto, TETO, minha)
+    return null
+  }
+
+  /** Espera as duas vagas; sai também por prazo ou sinal. */
+  async function esperarVagas(): Promise<void> {
+    let registrado: { fila: string; comando: string | null } | null = null
+    let avisada: string | null = null
     let avisouRam = false
-    let publicado: string | null = null
-    try {
-      for (;;) {
-        // O sinal é conferido depois da última espera antes do tomarVaga (o aquecimento; o dormir fecha a volta
-        // anterior), senão a vaga que abre lança o teste de um agente já interrompido.
-        await aquecer()
-        reler()
-        const ram = comRam ? await faltaRam() : null
-        if (sinal) return null
-        const i = info(nome)
-        const vaga = ram ? null : tomarVaga(dir, n(), i, vivoPadrao, o.orfao)
-        if (vaga !== null) return vaga
-        if (agora() >= limite) return null
-        if (!avisou) {
-          removerMelhorEsforco(dirEspera)
-          publicar(dirEspera, i)
-          avisar({ codigo: 'aguardando', fila: nome })
-          avisou = true
-        } else if (i.comando !== publicado) anotar(dirEspera, { comando: i.comando })
-        if (ram && !avisouRam) {
-          avisar({ codigo: 'aguardando_ram', ...ram })
-          avisouRam = true
-        }
-        publicado = i.comando
-        await dormir(POLL_MS)
+    while (vagaTeto === null) {
+      await aquecer()
+      // Fora da trava da decisão: no Windows cada tentativa pode levar ~0,75 s.
+      insistir()
+      const ram = vagaFila ? await medirRam() : null
+      const tinha = vagaFila
+      let falta: ReturnType<typeof decidir> = null
+      try {
+        falta = await comTrava(join(p.fila, DECISAO), LIMITE_DECISAO_MS, minha => decidir(ram, minha), PRAZO_DECISAO_MS)
+      } catch (e) {
+        // Trava ocupada: nada foi decidido, tenta na próxima volta.
+        if (!(e instanceof TravaOcupada)) throw e
       }
-    } finally {
-      removerMelhorEsforco(dirEspera)
+      if (sinal || vagaTeto !== null) return
+      // Tomou ou devolveu a vaga da fila: segue para a outra fase sem dormir.
+      if (vagaFila !== tinha) continue
+      if (agora() >= limite) return
+      const fila = vagaFila ? TETO : chaveDe(atual)
+      const i = info(fila)
+      if (!registrado) {
+        removerMelhorEsforco(dirEspera)
+        publicar(dirEspera, i)
+      } else if (fila !== registrado.fila || i.comando !== registrado.comando) anotar(dirEspera, { fila, comando: i.comando })
+      registrado = { fila, comando: i.comando }
+      if (fila !== avisada) {
+        avisar({ codigo: 'aguardando', fila })
+        avisada = fila
+      }
+      if (falta && !avisouRam) {
+        avisar({ codigo: 'aguardando_ram', ...falta })
+        avisouRam = true
+      }
+      await dormir(POLL_MS)
     }
   }
 
   const limpezas: (() => void)[] = []
-  let vagaFila: number | null = null
-  let vagaTeto: number | null = null
   try {
-    vagaFila = await pegar(base, () => vagasDe(atual), chave)
-    if (vagaFila !== null) vagaTeto = await pegar(baseTeto, () => atual.teto, TETO, true)
-    if (vagaFila === null || vagaTeto === null) {
-      if (sinal) return medir(128 + (constants.signals[sinal] ?? 0))
-      avisar({ codigo: 'ocupada', fila: vagaFila === null ? chave : TETO })
+    await esperarVagas()
+    removerMelhorEsforco(dirEspera)
+    // O sinal pode chegar enquanto a trava é solta, já com as vagas: não lança o teste de um agente interrompido.
+    if (sinal) return medir(128 + (constants.signals[sinal] ?? 0))
+    if (vagaTeto === null) {
+      avisar({ codigo: 'ocupada', fila: vagaFila ? TETO : chaveDe(atual) })
       return medir(75)
     }
+    const dirFila = join(vagaFila!.base, String(vagaFila!.vaga))
 
     const { comando: lancado, ajustes } = ajustado()
     for (const a of ajustes) avisar({ codigo: 'processos_ajustados', ...a })
     lancadoEm = agora()
     const code = await new Promise<number>(resolve => {
       filho = lancar(lancado, o.dir, { CI: '1', ...envTeste }, ['inherit', 'pipe', 'pipe'])
-      const dirs = [join(base, String(vagaFila)), join(baseTeto, String(vagaTeto))]
+      const dirs = [dirFila, join(baseTeto, String(vagaTeto))]
       if (filho.pid) {
         const f = { pid: filho.pid, inicio: agora() }
         for (const d of dirs) anotar(d, { filho: f, comando: lancado.join(' ') })
@@ -335,8 +413,10 @@ export async function rodarNaFila(o: OpcoesRodar): Promise<number> {
   } finally {
     for (const l of limpezas) l()
     listando?.kill()
-    if (vagaTeto !== null) soltarVaga(baseTeto, vagaTeto)
-    if (vagaFila !== null) soltarVaga(base, vagaFila)
+    removerMelhorEsforco(dirEspera)
+    if (vagaTeto !== null) devolver({ base: baseTeto, vaga: vagaTeto })
+    soltarDaFila()
+    insistir()
     process.off('SIGINT', aoSinal)
     process.off('SIGTERM', aoSinal)
   }

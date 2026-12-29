@@ -1,11 +1,11 @@
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { gravarAtomico } from '../atomico.ts'
 import { pastaDaConta } from '../medidas/claude.ts'
 import type { Paths } from '../paths.ts'
 import { agentesVivos } from '../sessoes.ts'
 import type { Config, OrcaCli } from '../tipos.ts'
-import { comTrava, publicarArquivos, removerMelhorEsforco, TravaOcupada } from '../trava.ts'
+import { comTrava, emUso, publicarArquivos, retirar, TravaOcupada } from '../trava.ts'
 
 /** Reserva provisória (`res-<tag>`) vive 10 min; depois qualquer leitura a considera livre. */
 export const TTL_RESERVA_MS = 600_000
@@ -30,6 +30,11 @@ function travaDaMaquina(p: Paths): string {
   return join(p.vagas, '.maquina')
 }
 
+/** Entre ler e mexer: quem passou do prazo da trava e a perdeu não toca nas vagas. */
+function conferir(minha: () => boolean): void {
+  if (!minha()) throw new TravaOcupada()
+}
+
 export function lerVagas(p: Paths): Vaga[] {
   let nomes: string[]
   try {
@@ -48,6 +53,8 @@ export function lerVagas(p: Paths): Vaga[] {
 }
 
 function expirada(v: Vaga, agora: number): boolean {
+  // Sem o arquivo `dispatch` é sobra de remoção pela metade, que ninguém mais soltaria; ilegível ou recente fica.
+  if (!v.dono && !existsSync(join(v.dir, 'dispatch')) && !emUso(v.dir)) return true
   // desde ilegível conserva a vaga
   return v.dono.startsWith('res-') && Number.isFinite(v.desde) && agora - v.desde > TTL_RESERVA_MS
 }
@@ -104,8 +111,11 @@ export function temReservaViva(p: Paths, agora = Date.now()): boolean {
   return lerVagas(p).some(v => v.dono.startsWith('res-') && !expirada(v, agora))
 }
 
-function remover(v: Vaga): void {
-  removerMelhorEsforco(v.dir)
+/** Confere a cada vaga: a remoção é por caminho, que outro pode ter reusado se a trava já não é desta. */
+function remover(v: Vaga, minha: () => boolean): void {
+  conferir(minha)
+  // Por rename: morrer no meio não deixa a pasta sem `dispatch`, que contaria para sempre.
+  retirar(v.dir)
 }
 
 /**
@@ -127,9 +137,9 @@ export async function pegar(
   // Sessões não dependem da trava e a conferência de procStart pode levar segundos: lê antes de travar.
   const agentes = await agentesPorConta(p, c)
   try {
-    return await comTrava(travaDaMaquina(p), LIMITE_TRAVA_MS, () => {
+    return await comTrava(travaDaMaquina(p), LIMITE_TRAVA_MS, minha => {
       const todas = lerVagas(p)
-      for (const v of todas.filter(x => expirada(x, agora))) remover(v)
+      for (const v of todas.filter(x => expirada(x, agora))) remover(v, minha)
       const vivas = todas.filter(x => !expirada(x, agora))
       const doConta = vivas.filter(v => v.conta === conta)
       if (doConta.some(v => v.dono === dono)) return 'ok'
@@ -141,11 +151,19 @@ export async function pegar(
       }
       if (total > 0 && (oc.porConta.get(conta) ?? 0) >= total) return 'cheio'
       if (c.pool.ramMinGb > 0 && ramGb !== null && ramGb < c.pool.ramMinGb) return 'memoria'
-      // total 0 = sem limite: grava a ocupação no primeiro índice livre, para o status contar e o swap achar a reserva;
-      // com as vencidas já removidas, um índice até vivas+1 está livre (sem isso uma falha persistente de gravação não termina)
-      const limite = total || doConta.length + 1
+      // O limite já foi conferido por `oc`: aqui só se procura índice livre. Até pastas lidas+1 há um, mesmo com sobra que não
+      // saiu; até `total`, outra tentativa se a gravação falhar (falha persistente termina). Sem limite também grava, para o
+      // status e o swap.
+      const limite = Math.max(total, todas.filter(v => v.conta === conta).length + 1)
       for (let n = 1; n <= limite; n++) {
-        if (publicarArquivos(join(p.vagas, `${conta}.lock${n}`), { dispatch: dono, desde: String(agora) })) return 'ok'
+        const dir = join(p.vagas, `${conta}.lock${n}`)
+        const reserva = { dispatch: dono, desde: String(agora) }
+        conferir(minha)
+        if (!publicarArquivos(dir, reserva)) continue
+        // Uma leitura só: perdida a trava entre conferir e publicar, ou sem como saber, desfaz.
+        if (minha()) return 'ok'
+        retirar(dir)
+        throw new TravaOcupada()
       }
       return 'cheio'
     })
@@ -158,11 +176,12 @@ export async function pegar(
 /** Troca o dono provisório pelo dispatch real; true se a vaga já é do dispatch ou foi trocada. */
 export async function trocar(p: Paths, prov: string, dispatch: string, agora = Date.now()): Promise<boolean> {
   if (!DONO.test(prov) || !DONO.test(dispatch)) throw new Error('dono inválido')
-  return comTrava(travaDaMaquina(p), LIMITE_TRAVA_MS, () => {
+  return comTrava(travaDaMaquina(p), LIMITE_TRAVA_MS, minha => {
     const vagas = lerVagas(p)
     if (vagas.some(v => v.dono === dispatch)) return true
     const v = vagas.find(x => x.dono === prov)
     if (!v) return false
+    conferir(minha)
     gravarAtomico(join(v.dir, 'dispatch'), dispatch)
     writeFileSync(join(v.dir, 'desde'), String(agora))
     return true
@@ -172,11 +191,9 @@ export async function trocar(p: Paths, prov: string, dispatch: string, agora = D
 /** Libera toda vaga do dono, mesmo de conta que saiu da config. */
 export async function soltar(p: Paths, dono: string): Promise<void> {
   if (!DONO.test(dono)) throw new Error('dono inválido')
-  await comTrava(travaDaMaquina(p), LIMITE_TRAVA_MS, () =>
-    lerVagas(p)
-      .filter(v => v.dono === dono)
-      .forEach(remover),
-  )
+  await comTrava(travaDaMaquina(p), LIMITE_TRAVA_MS, minha => {
+    for (const v of lerVagas(p).filter(x => x.dono === dono)) remover(v, minha)
+  })
 }
 
 export async function livres(
@@ -208,11 +225,11 @@ export async function recuperar(
     if (v.dono.startsWith('res-') || !v.dono) continue
     if ((await encerrado(v.dono)) === true) mortas.add(v.dono)
   }
-  return comTrava(travaDaMaquina(p), LIMITE_TRAVA_MS, () => {
+  return comTrava(travaDaMaquina(p), LIMITE_TRAVA_MS, minha => {
     let n = 0
     for (const v of lerVagas(p)) {
       if (expirada(v, agora) || mortas.has(v.dono)) {
-        remover(v)
+        remover(v, minha)
         n++
       }
     }

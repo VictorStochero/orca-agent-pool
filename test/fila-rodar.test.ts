@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { test } from 'node:test'
+import { gravarAtomico } from '../src/core/atomico.ts'
 import { HISTORICO_MAX_BYTES } from '../src/core/fila/historico.ts'
 import { orfaoVivo } from '../src/core/fila/orfao.ts'
 import { chaveFila, nomeProjeto } from '../src/core/fila/recurso.ts'
@@ -10,7 +11,7 @@ import { type EventoFila, rodarNaFila } from '../src/core/fila/rodar.ts'
 import { listarTestes, soltarVaga } from '../src/core/fila/travas.ts'
 import { paths } from '../src/core/paths.ts'
 import type { ConfigFila } from '../src/core/tipos.ts'
-import { type InfoTrava, publicar } from '../src/core/trava.ts'
+import { type InfoTrava, publicar, retirar } from '../src/core/trava.ts'
 import { arquivos, pidMorto, tmp } from './fila-util.ts'
 import { envCasa } from './helpers/casa.ts'
 
@@ -745,10 +746,12 @@ test('stderr fechado pelo leitor não troca o código de saída do teste', async
   const main = join(import.meta.dirname, '..', 'src', 'cli', 'main.ts')
   const script = 'setTimeout(() => process.exit(3), 300)'
   const home = arquivos(tmp(), { 'orca-falso': '' })
+  // Caminho real, achado antes de trocar o HOME: o `node` do PATH pode ser um wrapper que depende dele.
+  const node = spawnSync('node', ['-p', 'process.execPath'], { encoding: 'utf8' }).stdout.trim()
   const filho = spawn(
     process.execPath,
     // Neto `node`, não execPath: o CLI limpa ELECTRON_RUN_AS_NODE e, no `orca plugin test`, abriria o app.
-    ['--experimental-strip-types', '--no-warnings', main, 'test', '--', 'node', '-e', script],
+    ['--experimental-strip-types', '--no-warnings', main, 'test', '--', node, '-e', script],
     {
       cwd: tmp(),
       // Sem bit de execução: nada chama o Orca instalado (um caminho ausente cairia nele).
@@ -872,4 +875,862 @@ test('fila.ram_min: com o teto cheio a RAM não é lida', async () => {
     ...relogio(),
   })
   assert.equal([code, leituras].join(), '75,0')
+})
+
+const MODOS = ['global', 'banco', 'projeto'] as const
+type Modo = (typeof MODOS)[number]
+
+/** Modo com `n` vagas na fila dele. */
+const noModo = (modo: Modo, n = 1, extra: Partial<ConfigFila> = {}) => cfg({ modo, vagas: n, vagasPorProjeto: n, esperaMaxS: 30, ...extra })
+
+/** Projeto com banco próprio: nome, recurso e chave da fila em cada modo. */
+function projetoTeste(nome = 'proj-a', banco = 'a_testing') {
+  const dir = arquivos(join(tmp(), nome), { '.env': `DB_PORT=3306\nDB_DATABASE=${banco}` })
+  const recurso = `mysql 127.0.0.1:3306/${banco}`
+  return { dir, nome, recurso, chave: (modo: Modo) => chaveFila(modo, recurso, nome) }
+}
+
+/** Ocupa a vaga com um teste de outro dono vivo (o runner), de `projeto` e `recurso`. */
+const outro = (p: ReturnType<typeof paths>, chave: string, projeto: string, recurso: string, vaga = 1, extra: Partial<InfoTrava> = {}) =>
+  ocupar(p.fila, chave, vaga, process.ppid, { projeto, recurso, ...extra })
+
+const vagasPresas = (p: ReturnType<typeof paths>) =>
+  (existsSync(p.fila) ? (readdirSync(p.fila, { recursive: true }) as string[]) : [])
+    .map(f => f.replaceAll('\\', '/'))
+    .filter(f => /\/\d+$/.test(f))
+    .sort()
+
+const esperas = (p: ReturnType<typeof paths>) => (existsSync(p.espera) ? readdirSync(p.espera) : [])
+
+const minhaEspera = (p: ReturnType<typeof paths>) =>
+  JSON.parse(readFileSync(join(p.espera, String(process.pid), 'info.json'), 'utf8')) as InfoTrava
+
+/** Roda com a config viva: `naVolta` roda a cada volta da espera e pode trocar a config lida. */
+async function comConfigViva(
+  p: ReturnType<typeof paths>,
+  dir: string,
+  inicial: ConfigFila,
+  naVolta: (volta: number, mudar: (c: ConfigFila) => void) => void,
+  extra: Partial<Parameters<typeof rodarNaFila>[0]> = {},
+) {
+  let atual = inicial
+  let volta = 0
+  const eventos: string[] = []
+  const r = relogio(() =>
+    naVolta(++volta, c => {
+      atual = c
+    }),
+  )
+  const code = await rodarNaFila({
+    dir,
+    comando: sai(0),
+    config: inicial,
+    lerConfig: () => atual,
+    p,
+    env: {},
+    avisar: e => eventos.push(e.codigo === 'aguardando' || e.codigo === 'ocupada' ? `${e.codigo} ${e.fila}` : e.codigo),
+    ...r,
+    ...extra,
+  })
+  return { code, eventos }
+}
+
+const trocas = MODOS.flatMap(antes => MODOS.filter(d => d !== antes).map(depois => [antes, depois] as const))
+
+test('quem espera a fila passa à fila do modo novo e entra quando há vaga nela (seis trocas)', async () => {
+  for (const [antes, depois] of trocas) {
+    const p = paths(tmp())
+    const eu = projetoTeste()
+    // Enche a fila de antes: em global, um teste alheio; em banco, do mesmo banco; em projeto, do mesmo projeto.
+    const projeto = antes === 'projeto' ? eu.nome : 'outro'
+    const recurso = antes === 'banco' ? eu.recurso : 'mysql 127.0.0.1:3306/outro'
+    outro(p, eu.chave(antes), projeto, recurso)
+    const r = await comConfigViva(p, eu.dir, noModo(antes), (v, mudar) => {
+      if (v === 2) mudar(noModo(depois, 2))
+    })
+    assert.equal(r.code, 0, `${antes} → ${depois}`)
+    assert.deepEqual(r.eventos, [`aguardando ${eu.chave(antes)}`, 'tempos'], `${antes} → ${depois}`)
+    assert.deepEqual(vagasPresas(p), [`${eu.chave(antes)}/1`], `${antes} → ${depois}`)
+    assert.deepEqual(esperas(p), [])
+  }
+})
+
+test('fila nova cheia: um aviso por troca, um registro só, prazo contado do início e ocupada cita a fila atual (seis trocas)', async () => {
+  for (const [antes, depois] of trocas) {
+    const p = paths(tmp())
+    const eu = projetoTeste()
+    outro(p, eu.chave(antes), eu.nome, eu.recurso)
+    const vistos: InfoTrava[] = []
+    const r = await comConfigViva(p, eu.dir, noModo(antes, 1, { esperaMaxS: 3 }), (v, mudar) => {
+      if (v === 4) mudar(noModo(depois, 1, { esperaMaxS: 3 }))
+      vistos.push(minhaEspera(p))
+      assert.equal(esperas(p).length, 1)
+    })
+    const caso = `${antes} → ${depois}`
+    assert.equal(r.code, 75, caso)
+    assert.deepEqual(
+      r.eventos,
+      [`aguardando ${eu.chave(antes)}`, `aguardando ${eu.chave(depois)}`, `ocupada ${eu.chave(depois)}`, 'tempos'],
+      caso,
+    )
+    assert.equal(vistos.length, 12, caso)
+    assert.equal(vistos.at(-1)!.fila, eu.chave(depois), caso)
+    assert.equal(new Set(vistos.map(i => i.inicio)).size, 1, caso)
+    assert.deepEqual(vagasPresas(p), [`${eu.chave(antes)}/1`], caso)
+    assert.deepEqual(esperas(p), [])
+  }
+})
+
+test('projeto 4 → global 1: com um rodando em outro projeto, o próximo espera; termina e ele entra', async () => {
+  const eu = projetoTeste()
+  const b = projetoTeste('proj-b', 'b_testing')
+  const p = paths(tmp())
+  outro(p, b.chave('projeto'), b.nome, b.recurso)
+  outro(p, '_teto', 'x', 'geral')
+  const r = await comConfigViva(p, eu.dir, noModo('projeto', 4, { teto: 1 }), (v, mudar) => {
+    if (v === 2) mudar(noModo('global', 1, { teto: 1 }))
+    if (v === 3) soltarVaga(join(p.fila, '_teto'), 1)
+    if (v === 6) {
+      assert.deepEqual(vagasPresas(p), [`${b.chave('projeto')}/1`])
+      soltarVaga(join(p.fila, b.chave('projeto')), 1)
+    }
+  })
+  assert.equal(r.code, 0)
+  assert.deepEqual(r.eventos, ['aguardando _teto', 'aguardando global', 'tempos'])
+})
+
+test('projeto 1 → global 4: quem esperava entra', async () => {
+  const p = paths(tmp())
+  const eu = projetoTeste()
+  outro(p, eu.chave('projeto'), eu.nome, eu.recurso)
+  const r = await comConfigViva(p, eu.dir, noModo('projeto'), (v, mudar) => {
+    // Só o modo e as vagas globais mudam: a fila por projeto segue com 1 e cheia.
+    if (v === 2) mudar(noModo('global', 4, { vagasPorProjeto: 1 }))
+  })
+  assert.equal(r.code, 0)
+})
+
+test('só a quantidade sobe (1 → 2) com um esperando a fila: ele entra', async () => {
+  const p = paths(tmp())
+  const eu = projetoTeste()
+  outro(p, 'global', 'x', 'geral')
+  const r = await comConfigViva(p, eu.dir, noModo('global'), (v, mudar) => {
+    if (v === 2) mudar(noModo('global', 2))
+  })
+  assert.equal(r.code, 0)
+  assert.deepEqual(r.eventos, ['aguardando global', 'tempos'])
+})
+
+test('teste rodando em outra pasta conta na fila do modo vigente só quando é dela', async () => {
+  const eu = projetoTeste()
+  const geral = { dir: tmp(), nome: 'proj-g' }
+  const casos: [string, Modo, number, string, [string, string, string][], number][] = [
+    // nome, modo vigente, vagas, dir, ocupantes [pasta, projeto, recurso], código
+    ['banco, mesmo banco rodando', 'banco', 1, eu.dir, [['global', 'x', eu.recurso]], 75],
+    ['banco, outro banco', 'banco', 1, eu.dir, [['global', 'x', 'mysql 127.0.0.1:3306/x']], 0],
+    ['projeto, mesmo projeto', 'projeto', 1, eu.dir, [['global', eu.nome, 'geral']], 75],
+    ['projeto, outro projeto', 'projeto', 1, eu.dir, [['global', 'x', eu.recurso]], 0],
+    ['global, qualquer um', 'global', 1, eu.dir, [['proj-x', 'x', 'geral']], 75],
+    [
+      'banco, fila geral cheia por dois de fora',
+      'banco',
+      2,
+      geral.dir,
+      [
+        ['global', 'x', 'geral'],
+        ['proj-y', 'y', 'geral'],
+      ],
+      75,
+    ],
+    ['banco, fila geral com um de fora e vaga sobrando', 'banco', 2, geral.dir, [['global', 'x', 'geral']], 0],
+  ]
+  for (const [nome, modo, n, dir, ocupantes, codigo] of casos) {
+    const p = paths(tmp())
+    for (const [pasta, projeto, recurso] of ocupantes) outro(p, pasta, projeto, recurso)
+    const r = await comConfigViva(p, dir, noModo(modo, n, { esperaMaxS: 2 }), () => {})
+    assert.equal(r.code, codigo, nome)
+  }
+})
+
+test('trava de fora: sem recurso e projeto não é adivinhada; dono morto não conta, órfão vivo conta', async () => {
+  const eu = projetoTeste()
+  const roda = async (modo: Modo, ocupante: (p: ReturnType<typeof paths>) => void, orfao?: boolean) => {
+    const p = paths(tmp())
+    ocupante(p)
+    const extra = orfao === undefined ? {} : { orfao: () => orfao }
+    return (await comConfigViva(p, eu.dir, noModo(modo, 1, { esperaMaxS: 2 }), () => {}, extra)).code
+  }
+  const semCampos = (p: ReturnType<typeof paths>) => ocupar(p.fila, 'proj-z', 1, process.ppid, { recurso: null, projeto: null })
+  assert.equal(await roda('banco', semCampos), 0)
+  assert.equal(await roda('projeto', semCampos), 0)
+  assert.equal(await roda('global', semCampos), 75, 'a chave global não depende de campo')
+
+  const morto = (filho?: typeof FILHO) => (p: ReturnType<typeof paths>) => ocupar(p.fila, 'proj-z', 1, pidMorto(), { filho })
+  assert.equal(await roda('global', morto()), 0)
+  assert.equal(await roda('global', morto(FILHO), true), 75)
+  assert.equal(await roda('global', morto(FILHO), false), 0)
+
+  assert.equal(await roda('global', p => outro(p, '_teto', eu.nome, eu.recurso)), 0, 'o teto não gasta vaga de fila')
+})
+
+test('limite conta as vagas ocupadas acima dele e as de fora, não só as de 1 a n', async () => {
+  const eu = projetoTeste()
+  const roda = async (n: number, ocupantes: [string, number][]) => {
+    const p = paths(tmp())
+    for (const [pasta, vaga] of ocupantes) outro(p, pasta, 'x', 'geral', vaga)
+    return (await comConfigViva(p, eu.dir, noModo('global', n, { esperaMaxS: 2 }), () => {})).code
+  }
+  assert.equal(await roda(1, [['global', 3]]), 75)
+  assert.equal(
+    await roda(2, [
+      ['global', 3],
+      ['proj-x', 1],
+    ]),
+    75,
+  )
+  assert.equal(
+    await roda(3, [
+      ['global', 3],
+      ['proj-x', 1],
+    ]),
+    0,
+  )
+})
+
+test('com a vaga e esperando o teto: a troca solta a antiga, pega a nova e não zera a espera (seis trocas)', async () => {
+  for (const [antes, depois] of trocas) {
+    const p = paths(tmp())
+    const eu = projetoTeste()
+    outro(p, '_teto', 'x', 'geral')
+    const inicios = new Set<number>()
+    const r = await comConfigViva(p, eu.dir, noModo(antes, 1, { teto: 1 }), (v, mudar) => {
+      inicios.add(minhaEspera(p).inicio)
+      if (v === 1) assert.deepEqual(vagasPresas(p), ['_teto/1', `${eu.chave(antes)}/1`].sort())
+      if (v === 2) mudar(noModo(depois, 1, { teto: 1 }))
+      if (v === 4) {
+        assert.deepEqual(vagasPresas(p), ['_teto/1', `${eu.chave(depois)}/1`].sort(), `${antes} → ${depois}`)
+        assert.equal(minhaEspera(p).fila, '_teto')
+        soltarVaga(join(p.fila, '_teto'), 1)
+      }
+    })
+    assert.equal(r.code, 0, `${antes} → ${depois}`)
+    assert.deepEqual(r.eventos, ['aguardando _teto', 'tempos'], `${antes} → ${depois}`)
+    assert.equal(inicios.size, 1, `${antes} → ${depois}`)
+    assert.deepEqual(vagasPresas(p), [])
+    assert.deepEqual(esperas(p), [])
+  }
+})
+
+test('esperando o teto, troca para fila cheia: solta a antiga, espera a nova e volta ao teto', async () => {
+  const p = paths(tmp())
+  const eu = projetoTeste()
+  outro(p, '_teto', 'x', 'geral')
+  const inicios = new Set<number>()
+  const r = await comConfigViva(p, eu.dir, noModo('projeto', 1, { teto: 1 }), (v, mudar) => {
+    inicios.add(minhaEspera(p).inicio)
+    if (v === 2) {
+      outro(p, 'global', 'y', 'geral')
+      mudar(noModo('global', 1, { teto: 1 }))
+    }
+    if (v === 4) {
+      assert.deepEqual(vagasPresas(p), ['_teto/1', 'global/1'])
+      assert.equal(minhaEspera(p).fila, 'global')
+      soltarVaga(join(p.fila, 'global'), 1)
+    }
+    if (v === 6) soltarVaga(join(p.fila, '_teto'), 1)
+  })
+  assert.equal(r.code, 0)
+  assert.deepEqual(r.eventos, ['aguardando _teto', 'aguardando global', 'aguardando _teto', 'tempos'])
+  assert.equal(inicios.size, 1)
+  assert.deepEqual(vagasPresas(p), [])
+})
+
+test('duas trocas seguidas e volta ao modo inicial: a vaga acompanha e sobra uma só', async () => {
+  const p = paths(tmp())
+  const eu = projetoTeste()
+  outro(p, '_teto', 'x', 'geral')
+  const passos: Modo[] = ['projeto', 'global', 'banco', 'projeto']
+  const presas: string[][] = []
+  const r = await comConfigViva(p, eu.dir, noModo('projeto', 1, { teto: 1 }), (v, mudar) => {
+    presas.push(vagasPresas(p).filter(f => f !== '_teto/1'))
+    if (v < passos.length) mudar(noModo(passos[v], 1, { teto: 1 }))
+    else soltarVaga(join(p.fila, '_teto'), 1)
+  })
+  assert.equal(r.code, 0)
+  assert.deepEqual(
+    presas,
+    passos.map(m => [`${eu.chave(m)}/1`]),
+  )
+})
+
+test('só a quantidade cai para quem espera o teto: devolve a vaga que não cabe mais', async () => {
+  const p = paths(tmp())
+  const eu = projetoTeste()
+  outro(p, '_teto', 'x', 'geral')
+  // Outro teste segura a vaga 2 esperando o teto.
+  const r = await comConfigViva(p, eu.dir, noModo('global', 2, { teto: 1 }), (v, mudar) => {
+    if (v === 1) {
+      outro(p, 'global', 'y', 'geral', 2)
+      mudar(noModo('global', 1, { teto: 1 }))
+    }
+    if (v === 3) {
+      assert.deepEqual(vagasPresas(p), ['_teto/1', 'global/2'])
+      soltarVaga(join(p.fila, 'global'), 2)
+    }
+    if (v === 5) soltarVaga(join(p.fila, '_teto'), 1)
+  })
+  assert.equal(r.code, 0)
+})
+
+test('troca enquanto espera a RAM: a vaga muda de fila e o aviso de RAM não repete', async () => {
+  const p = paths(tmp())
+  const eu = projetoTeste()
+  let ram = 1
+  const r = await comConfigViva(
+    p,
+    eu.dir,
+    noModo('projeto', 1, { ramMinGb: 4 }),
+    (v, mudar) => {
+      if (v === 2) mudar(noModo('global', 1, { ramMinGb: 4 }))
+      if (v === 4) assert.deepEqual(vagasPresas(p), ['global/1'])
+      if (v === 4) ram = 100
+    },
+    { ramLivre: async () => ram },
+  )
+  assert.equal(r.code, 0)
+  assert.deepEqual(r.eventos, ['aguardando _teto', 'aguardando_ram', 'tempos'])
+})
+
+test('troca durante a leitura demorada da RAM: não lança na fila velha', async () => {
+  const p = paths(tmp())
+  const eu = projetoTeste()
+  let atual = noModo('projeto', 1, { ramMinGb: 4, esperaMaxS: 2 })
+  const r = await comConfigViva(p, eu.dir, atual, () => {}, {
+    lerConfig: () => atual,
+    ramLivre: async () => {
+      // A troca chega com a leitura em andamento, e a fila nova já está cheia.
+      if (atual.modo === 'projeto') {
+        outro(p, 'global', 'y', 'geral')
+        atual = noModo('global', 1, { ramMinGb: 4, esperaMaxS: 2 })
+      }
+      return 100
+    },
+  })
+  assert.equal(r.code, 75)
+  assert.equal(r.eventos.at(-2), 'ocupada global')
+  assert.deepEqual(vagasPresas(p), ['global/1'])
+})
+
+test('config ilegível depois da troca: fica o último modo lido', async () => {
+  const p = paths(tmp())
+  const eu = projetoTeste()
+  outro(p, '_teto', 'x', 'geral')
+  let atual: ConfigFila | null = noModo('projeto', 1, { teto: 1 })
+  const r = await comConfigViva(
+    p,
+    eu.dir,
+    atual,
+    v => {
+      if (v === 2) atual = noModo('global', 1, { teto: 1 })
+      if (v === 4) atual = null
+      if (v === 6) {
+        assert.deepEqual(vagasPresas(p), ['_teto/1', 'global/1'])
+        soltarVaga(join(p.fila, '_teto'), 1)
+      }
+    },
+    {
+      lerConfig: () => {
+        if (!atual) throw new Error('ilegível')
+        return atual
+      },
+    },
+  )
+  assert.equal(r.code, 0)
+})
+
+test('SIGINT ou SIGTERM entre soltar a vaga antiga e pegar a nova: nada sobra', async () => {
+  for (const [sinal, codigo] of [
+    ['SIGINT', 130],
+    ['SIGTERM', 143],
+  ] as const) {
+    const p = paths(tmp())
+    const eu = projetoTeste()
+    outro(p, '_teto', 'x', 'geral')
+    let trocou = false
+    let interrompido = false
+    const r = await comConfigViva(
+      p,
+      eu.dir,
+      noModo('projeto', 1, { teto: 1 }),
+      (v, mudar) => {
+        if (v === 2) {
+          trocou = true
+          mudar(noModo('global', 1, { teto: 1 }))
+        }
+      },
+      {
+        // Primeiro aquecimento depois que a vaga antiga saiu: é a volta que pegaria a nova.
+        aquecer: async () => {
+          if (trocou && !interrompido && !existsSync(join(p.fila, eu.chave('projeto'), '1'))) {
+            interrompido = true
+            process.emit(sinal, sinal)
+          }
+        },
+      },
+    )
+    assert.equal(r.code, codigo, sinal)
+    assert.equal(interrompido, true, sinal)
+    assert.deepEqual(vagasPresas(p), ['_teto/1'], sinal)
+    assert.deepEqual(esperas(p), [], sinal)
+  }
+})
+
+test('prazo estourado logo depois da troca: 75 sem sobra, com a fila atual no aviso', async () => {
+  for (const cheia of [true, false]) {
+    const p = paths(tmp())
+    const eu = projetoTeste()
+    outro(p, '_teto', 'x', 'geral')
+    const r = await comConfigViva(p, eu.dir, noModo('projeto', 1, { teto: 1, esperaMaxS: 2 }), (v, mudar) => {
+      if (v !== 8) return
+      if (cheia) outro(p, 'global', 'y', 'geral')
+      mudar(noModo('global', 1, { teto: 1, esperaMaxS: 2 }))
+    })
+    assert.equal(r.code, 75)
+    assert.equal(r.eventos.at(-2), cheia ? 'ocupada global' : 'ocupada _teto')
+    assert.deepEqual(vagasPresas(p), cheia ? ['_teto/1', 'global/1'] : ['_teto/1'])
+    assert.deepEqual(esperas(p), [])
+  }
+})
+
+test('histórico grava as vagas do modo vigente ao lançar', async () => {
+  const p = paths(tmp())
+  const eu = projetoTeste()
+  outro(p, eu.chave('projeto'), eu.nome, eu.recurso)
+  const r = await comConfigViva(p, eu.dir, noModo('projeto'), (v, mudar) => {
+    if (v === 2) mudar(cfg({ modo: 'global', vagas: 7, esperaMaxS: 30 }))
+  })
+  assert.equal(r.code, 0)
+  assert.equal(JSON.parse(historico(p)).vagas, 7)
+})
+
+/** Sobe `fila-filho.ts` (config lida de `arquivo` a cada volta); `solta` segura o teste até o arquivo existir. */
+function subirFilho(home: string, dir: string, log: string, arquivo: string, solta = '', env: Record<string, string> = {}) {
+  return new Promise<number>((res, rej) => {
+    const c = spawn(
+      process.execPath,
+      ['--experimental-strip-types', '--no-warnings', join(import.meta.dirname, 'fila-filho.ts'), home, dir, log, arquivo],
+      { stdio: 'inherit', env: { ...envCasa(home), SOLTA: solta, ...env } },
+    )
+    c.on('error', rej)
+    c.on('close', code => res(code ?? -1))
+  })
+}
+
+async function ate(condicao: () => boolean, ms = 15_000) {
+  const fim = Date.now() + ms
+  while (!condicao()) {
+    assert.ok(Date.now() < fim, 'a condição não aconteceu a tempo')
+    await new Promise(r => setTimeout(r, 25))
+  }
+}
+
+test('processos reais: quem já rodava na fila antiga conta na nova, nunca dois juntos', async () => {
+  const home = tmp()
+  const p = paths(home)
+  const log = arquivos(tmp(), { 'log.txt': '' })
+  const registro = join(log, 'log.txt')
+  const arquivo = join(tmp(), 'fila.json')
+  const solta = join(tmp(), 'solta')
+  const gravar = (c: ConfigFila) => gravarAtomico(arquivo, JSON.stringify(c))
+  const a = projetoTeste('proj-a', 'a_testing')
+  const b = projetoTeste('proj-b', 'b_testing')
+  const c = projetoTeste('proj-c', 'c_testing')
+  gravar(noModo('projeto', 1, { teto: 10 }))
+  const filhos = [subirFilho(home, a.dir, registro, arquivo, solta)]
+  try {
+    await ate(() => readFileSync(registro, 'utf8') === 'in\n')
+    filhos.push(subirFilho(home, a.dir, registro, arquivo))
+    await ate(() => esperas(p).length === 1)
+    gravar(noModo('global', 1, { teto: 10 }))
+    filhos.push(subirFilho(home, b.dir, registro, arquivo), subirFilho(home, c.dir, registro, arquivo))
+    await ate(() => esperas(p).length === 3 || readFileSync(registro, 'utf8') !== 'in\n')
+    assert.equal(readFileSync(registro, 'utf8'), 'in\n')
+  } finally {
+    writeFileSync(solta, '')
+    await Promise.all(filhos)
+  }
+  assert.deepEqual(await Promise.all(filhos), [0, 0, 0, 0])
+  assert.equal(readFileSync(registro, 'utf8'), 'in\nout\n'.repeat(4))
+})
+
+test('processos reais: modo alternando durante a espera nunca passa do limite', async () => {
+  const home = tmp()
+  const registro = join(arquivos(tmp(), { 'log.txt': '' }), 'log.txt')
+  const arquivo = join(tmp(), 'fila.json')
+  const eu = projetoTeste()
+  let i = 0
+  const gravar = () => gravarAtomico(arquivo, JSON.stringify(noModo(MODOS[i++ % MODOS.length], 1, { teto: 10 })))
+  gravar()
+  const troca = setInterval(gravar, 60)
+  try {
+    const filhos: Promise<number>[] = []
+    // Partida escalonada: cada um lê um modo diferente ao entrar.
+    for (let n = 0; n < 5; n++) {
+      filhos.push(subirFilho(home, eu.dir, registro, arquivo))
+      await new Promise(r => setTimeout(r, 90))
+    }
+    assert.deepEqual(await Promise.all(filhos), [0, 0, 0, 0, 0])
+  } finally {
+    clearInterval(troca)
+  }
+  assert.equal(readFileSync(registro, 'utf8'), 'in\nout\n'.repeat(5))
+  assert.deepEqual(vagasPresas(paths(home)), [])
+})
+
+test('processos reais: dois esperando o teto em filas de projeto trocam para global 1 sem se travar', async () => {
+  const home = tmp()
+  const p = paths(home)
+  const registro = join(arquivos(tmp(), { 'log.txt': '' }), 'log.txt')
+  const arquivo = join(tmp(), 'fila.json')
+  const gravar = (c: ConfigFila) => gravarAtomico(arquivo, JSON.stringify(c))
+  gravar(noModo('projeto', 1, { teto: 1 }))
+  ocupar(p.fila, '_teto', 1, process.pid)
+  const filhos = ['a', 'b'].map(n => subirFilho(home, projetoTeste(`proj-${n}`, `${n}_testing`).dir, registro, arquivo))
+  try {
+    await ate(() => esperas(p).length === 2 && vagasPresas(p).length === 3)
+    gravar(noModo('global', 1, { teto: 2 }))
+  } finally {
+    soltarVaga(join(p.fila, '_teto'), 1)
+    await Promise.all(filhos)
+  }
+  assert.deepEqual(await Promise.all(filhos), [0, 0])
+  assert.equal(readFileSync(registro, 'utf8'), 'in\nout\n'.repeat(2))
+})
+
+test('teto 4 → 1 com as quatro vagas ocupadas: o próximo espera até não sobrar nenhuma', async () => {
+  const p = paths(tmp())
+  const eu = projetoTeste()
+  for (const v of [1, 2, 3, 4]) outro(p, '_teto', 'x', 'geral', v)
+  let voltas = 0
+  const r = await comConfigViva(p, eu.dir, noModo('global', 1, { teto: 4 }), (v, mudar) => {
+    voltas = v
+    if (v === 1) mudar(noModo('global', 1, { teto: 1 }))
+    if (v < 2 || v > 5) return
+    // Sai um por volta, a partir da vaga 1; nenhuma é retomada enquanto sobrar alguém.
+    const ficam = [1, 2, 3, 4].slice(v - 2).map(n => `_teto/${n}`)
+    assert.deepEqual(vagasPresas(p), [...ficam, 'global/1'])
+    soltarVaga(join(p.fila, '_teto'), v - 1)
+  })
+  assert.equal(r.code, 0)
+  assert.equal(voltas, 5)
+})
+
+test('teto cheio só por uma vaga acima dele: não toma a vaga nem lê a RAM', async () => {
+  const p = paths(tmp())
+  outro(p, '_teto', 'x', 'geral', 3)
+  let leituras = 0
+  const r = await comConfigViva(p, tmp(), noModo('global', 1, { teto: 1, ramMinGb: 4, esperaMaxS: 2 }), () => {}, {
+    ramLivre: async () => {
+      leituras++
+      return 100
+    },
+  })
+  assert.equal([r.code, leituras].join(), '75,0')
+})
+
+test('teto cheio na hora da leitura da RAM e vaga abrindo logo depois: sem leitura não lança', async () => {
+  const p = paths(tmp())
+  const eu = projetoTeste()
+  ocupar(p.fila, '_teto', 1, pidMorto(), { filho: FILHO })
+  let consultas = 0
+  // Vivo até a primeira consulta feita já com a vaga da fila tomada; daí em diante a vaga do teto está aberta.
+  const orfao = () => !existsSync(join(p.fila, 'global', '1')) || ++consultas === 1
+  const c = noModo('global', 1, { teto: 1, ramMinGb: 4, esperaMaxS: 2 })
+  const r = await comConfigViva(p, eu.dir, c, () => {}, { orfao, ramLivre: async () => 1 })
+  assert.equal(r.code, 75)
+  assert.ok(r.eventos.includes('aguardando_ram'))
+})
+
+test('o registro de espera mantém o início quando a fila abre, com ou sem troca, e o teto está cheio', async () => {
+  for (const troca of [true, false]) {
+    const p = paths(tmp())
+    const eu = projetoTeste()
+    const fila = eu.chave('projeto')
+    outro(p, fila, eu.nome, eu.recurso)
+    outro(p, '_teto', 'x', 'geral')
+    const inicios = new Set<number>()
+    const r = await comConfigViva(p, eu.dir, noModo('projeto', 1, { teto: 1 }), (v, mudar) => {
+      inicios.add(minhaEspera(p).inicio)
+      if (v === 2 && troca) mudar(noModo('global', 2, { teto: 1 }))
+      if (v === 2 && !troca) soltarVaga(join(p.fila, fila), 1)
+      if (v === 4) soltarVaga(join(p.fila, '_teto'), 1)
+    })
+    assert.equal(r.code, 0, `troca ${troca}`)
+    assert.equal(inicios.size, 1, `troca ${troca}`)
+  }
+})
+
+/** Trava da decisão de contar e publicar vaga. */
+const decisao = (p: ReturnType<typeof paths>) => join(p.fila, '.decisao')
+const ocultas = (p: ReturnType<typeof paths>) => readdirSync(p.fila).filter(n => n.startsWith('.'))
+const fases = ['fila', 'teto'] as const
+
+/** Aquecimento que roda `fazer` quando começa a primeira volta da fase (o 1º aquecimento é o da entrada). */
+function naFase(fase: (typeof fases)[number], fazer: () => void) {
+  let chamadas = 0
+  return async () => {
+    if (++chamadas === (fase === 'fila' ? 2 : 3)) fazer()
+  }
+}
+
+test('trava da decisão de dono morto é recuperada', async () => {
+  const p = paths(tmp())
+  assert.ok(publicar(decisao(p), { pid: pidMorto() }))
+  const r = await comConfigViva(p, tmp(), noModo('global'), () => {})
+  assert.equal(r.code, 0)
+  assert.deepEqual(ocultas(p), [])
+})
+
+test('trava da decisão ocupada além do limite: não toma vaga e tenta na volta seguinte (fila e teto)', async () => {
+  for (const fase of fases) {
+    const p = paths(tmp())
+    const eu = projetoTeste()
+    const segurar = () => assert.ok(publicar(decisao(p), { pid: process.ppid }))
+    if (fase === 'fila') segurar()
+    else outro(p, '_teto', 'x', 'geral')
+    const presas: string[][] = []
+    const r = await comConfigViva(p, eu.dir, noModo('global', 1, { teto: 1 }), v => {
+      presas.push(vagasPresas(p))
+      if (fase === 'teto' && v === 1) {
+        segurar()
+        soltarVaga(join(p.fila, '_teto'), 1)
+      }
+      if (v === (fase === 'fila' ? 2 : 3)) retirar(decisao(p))
+    })
+    assert.equal(r.code, 0, fase)
+    assert.deepEqual(presas, fase === 'fila' ? [[], []] : [['_teto/1', 'global/1'], ['global/1'], ['global/1']], fase)
+    assert.deepEqual(ocultas(p), [], fase)
+  }
+})
+
+test('SIGINT ou SIGTERM enquanto a decisão espera a trava: nada sobra (fila e teto)', async () => {
+  for (const [sinal, codigo] of [
+    ['SIGINT', 130],
+    ['SIGTERM', 143],
+  ] as const) {
+    for (const fase of fases) {
+      const p = paths(tmp())
+      const eu = projetoTeste()
+      outro(p, '_teto', 'x', 'geral')
+      const aquecer = naFase(fase, () => {
+        assert.ok(publicar(decisao(p), { pid: process.ppid }))
+        // A trava abre junto com o sinal: a decisão tem de conferi-lo antes de publicar.
+        setTimeout(() => {
+          soltarVaga(join(p.fila, '_teto'), 1)
+          process.emit(sinal, sinal)
+          retirar(decisao(p))
+        }, 100)
+      })
+      const r = await comConfigViva(p, eu.dir, noModo('global', 1, { teto: 1 }), () => {}, { aquecer })
+      assert.equal(r.code, codigo, `${sinal} ${fase}`)
+      assert.deepEqual(vagasPresas(p), [], `${sinal} ${fase}`)
+      assert.deepEqual(esperas(p), [], `${sinal} ${fase}`)
+      assert.deepEqual(ocultas(p), [], `${sinal} ${fase}`)
+    }
+  }
+})
+
+test('prazo estourado com a trava da decisão ocupada: 75 sem vaga nem espera (fila e teto)', async () => {
+  for (const fase of fases) {
+    const p = paths(tmp())
+    const eu = projetoTeste()
+    outro(p, '_teto', 'x', 'geral')
+    const aquecer = naFase(fase, () => {
+      assert.ok(publicar(decisao(p), { pid: process.ppid }))
+      soltarVaga(join(p.fila, '_teto'), 1)
+    })
+    const r = await comConfigViva(p, eu.dir, noModo('global', 1, { teto: 1, esperaMaxS: 1 }), () => {}, { aquecer })
+    assert.equal(r.code, 75, fase)
+    assert.equal(r.eventos.at(-2), fase === 'fila' ? 'ocupada global' : 'ocupada _teto', fase)
+    assert.deepEqual(vagasPresas(p), [], fase)
+    assert.deepEqual(esperas(p), [], fase)
+    assert.deepEqual(ocultas(p), ['.decisao'], 'só a trava do outro')
+  }
+})
+
+const leituras = (arquivo: string) => (existsSync(`${arquivo}.leituras`) ? readFileSync(`${arquivo}.leituras`, 'utf8').length : 0)
+const pausa = (ms: number) => new Promise(r => setTimeout(r, ms))
+
+// `lidas`: leitura da config que antecede a publicação em disputa (entrada, decisão da fila, decisão do teto); o primeiro
+// está com o limite antigo na mão e ainda não publicou.
+for (const { nome, antes, depois, lidas } of [
+  { nome: 'teto 2 → 1', antes: noModo('projeto', 1, { teto: 2 }), depois: noModo('projeto', 1, { teto: 1 }), lidas: 3 },
+  { nome: 'vagas da fila 2 → 1', antes: noModo('global', 2), depois: noModo('global', 1), lidas: 2 },
+]) {
+  test(`processos reais: ${nome} entre a leitura de um e a do outro nunca passa do limite novo`, async () => {
+    const home = tmp()
+    const registro = join(arquivos(tmp(), { 'log.txt': '' }), 'log.txt')
+    const arquivo = join(tmp(), 'fila.json')
+    const solta = join(tmp(), 'solta')
+    gravarAtomico(arquivo, JSON.stringify(antes))
+    const a = projetoTeste('proj-a', 'a_testing')
+    const b = projetoTeste('proj-b', 'b_testing')
+    const filhos = [subirFilho(home, a.dir, registro, arquivo, solta, { ATRASO: '1500' })]
+    try {
+      await ate(() => leituras(arquivo) >= lidas)
+      gravarAtomico(arquivo, JSON.stringify(depois))
+      filhos.push(subirFilho(home, b.dir, registro, arquivo, solta))
+      await ate(() => readFileSync(registro, 'utf8') !== '')
+      await pausa(2000)
+      assert.equal(readFileSync(registro, 'utf8'), 'in\n')
+    } finally {
+      writeFileSync(solta, '')
+      await Promise.all(filhos)
+    }
+    assert.deepEqual(await Promise.all(filhos), [0, 0])
+    assert.equal(readFileSync(registro, 'utf8'), 'in\nout\n'.repeat(2))
+  })
+}
+
+/** Vaga com `info.json` que não se lê, como no Windows enquanto o dono o regrava. */
+function ilegivel(p: ReturnType<typeof paths>, chave: string, vaga: number) {
+  const dir = join(p.fila, chave, String(vaga))
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'info.json'), '{')
+  return dir
+}
+
+const comRam = { ramLivre: async () => 6 }
+for (const { nome, modo = 'global', extra = {}, opcoes = {}, ocupar: montar } of [
+  { nome: 'no teto, índice alto', ocupar: p => ilegivel(p, '_teto', 3), extra: { teto: 1 } },
+  {
+    nome: 'no teto, índice baixo',
+    extra: { teto: 2 },
+    ocupar: p => {
+      outro(p, '_teto', 'x', 'geral', 3)
+      return ilegivel(p, '_teto', 1)
+    },
+  },
+  { nome: 'na própria fila, acima do limite', ocupar: p => ilegivel(p, 'global', 3) },
+  { nome: 'em outra pasta, modo global', ocupar: p => ilegivel(p, 'proj-x', 1) },
+  { nome: 'em outra pasta, modo banco', modo: 'banco', ocupar: p => ilegivel(p, 'global', 1) },
+  { nome: 'em outra pasta, modo projeto', modo: 'projeto', ocupar: p => ilegivel(p, 'global', 1) },
+  { nome: 'como teste recente na RAM', extra: { ramMinGb: 4 }, opcoes: comRam, ocupar: p => ilegivel(p, '_teto', 1) },
+] as {
+  nome: string
+  modo?: Modo
+  extra?: Partial<ConfigFila>
+  opcoes?: Partial<Parameters<typeof rodarNaFila>[0]>
+  ocupar: (p: ReturnType<typeof paths>) => string
+}[]) {
+  test(`info ilegível conta enquanto a pasta é recente e deixa de contar quando velha: ${nome}`, async () => {
+    const p = paths(tmp())
+    const eu = projetoTeste()
+    const dir = montar(p)
+    let voltas = 0
+    const r = await comConfigViva(
+      p,
+      eu.dir,
+      noModo(modo, 1, extra),
+      v => {
+        voltas = v
+        if (v !== 4) return
+        const antes = new Date(Date.now() - 60_000)
+        utimesSync(dir, antes, antes)
+      },
+      opcoes,
+    )
+    assert.equal(r.code, 0)
+    assert.equal(voltas, 4)
+  })
+}
+
+for (const { nome, modo, pasta, vaga } of [
+  { nome: 'em outra pasta, modo global', modo: 'global', pasta: 'proj-x', vaga: 1 },
+  { nome: 'em outra pasta, modo banco', modo: 'banco', pasta: 'global', vaga: 1 },
+  { nome: 'em outra pasta, modo projeto', modo: 'projeto', pasta: 'global', vaga: 1 },
+  { nome: 'na própria fila, acima do limite', modo: 'global', pasta: 'global', vaga: 3 },
+] as const) {
+  test(`vaga segurada com info ilegível ${nome}: mantém a vaga e não toma o teto`, async () => {
+    const p = paths(tmp())
+    const eu = projetoTeste()
+    outro(p, '_teto', 'x', 'geral')
+    let dir = ''
+    let voltas = 0
+    const r = await comConfigViva(p, eu.dir, noModo(modo, 1, { teto: 1 }), v => {
+      voltas = v
+      assert.ok(existsSync(join(p.fila, eu.chave(modo), '1')), `volta ${v}: a vaga segurada saiu`)
+      if (v === 1) {
+        dir = ilegivel(p, pasta, vaga)
+        soltarVaga(join(p.fila, '_teto'), 1)
+      }
+      if (v !== 4) return
+      const antes = new Date(Date.now() - 60_000)
+      utimesSync(dir, antes, antes)
+    })
+    assert.equal(r.code, 0)
+    assert.equal(voltas, 4)
+  })
+}
+
+for (const comVaga of [false, true]) {
+  test(`pasta que some entre listar e ler não conta (${comVaga ? 'com' : 'sem'} vaga segurada)`, async () => {
+    const p = paths(tmp())
+    const eu = projetoTeste()
+    ocupar(p.fila, 'proj-x', 1, pidMorto(), { filho: FILHO })
+    if (comVaga) outro(p, '_teto', 'x', 'geral')
+    const c = noModo('projeto', 1, { teto: 1 })
+    const some = join(p.fila, 'proj-x', '2')
+    const minha = join(p.fila, eu.chave('projeto'), '1')
+    const comMinha: boolean[] = []
+    let sumicos = 0
+    let voltas = 0
+    const r = await comConfigViva(
+      p,
+      eu.dir,
+      c,
+      v => {
+        voltas = v
+        if (comVaga && v === 1) soltarVaga(join(p.fila, '_teto'), 1)
+      },
+      {
+        // A consulta do órfão da vaga 1 cai entre a listagem da pasta e a leitura da 2: ela some ali.
+        orfao: () => {
+          rmSync(some, { recursive: true, force: true })
+          return true
+        },
+        lerConfig: () => {
+          const segurando = existsSync(minha)
+          comMinha.push(segurando)
+          if (comVaga ? segurando && sumicos++ === 0 : true) publicar(some, { pid: process.ppid })
+          return c
+        },
+      },
+    )
+    assert.equal(r.code, 0)
+    assert.equal(voltas, comVaga ? 1 : 0)
+    assert.deepEqual(comMinha, comVaga ? [false, true, true] : [false, true])
+  })
+}
+
+test('processos reais: dois juntos com RAM para um só, um lança e o outro espera', async () => {
+  const home = tmp()
+  const registro = join(arquivos(tmp(), { 'log.txt': '' }), 'log.txt')
+  const arquivo = join(tmp(), 'fila.json')
+  const solta = join(tmp(), 'solta')
+  gravarAtomico(arquivo, JSON.stringify(noModo('projeto', 1, { teto: 3, ramMinGb: 4 })))
+  // 6 GB livres cobrem um teste; o segundo tem de descontar o primeiro: 6 - 4 < 4.
+  const filhos = ['a', 'b'].map(n =>
+    subirFilho(home, projetoTeste(`proj-${n}`, `${n}_testing`).dir, registro, arquivo, solta, { ATRASO: '1000', RAM: '6' }),
+  )
+  try {
+    await ate(() => readFileSync(registro, 'utf8') !== '')
+    await pausa(3000)
+    assert.equal(readFileSync(registro, 'utf8'), 'in\n')
+  } finally {
+    writeFileSync(solta, '')
+    await Promise.all(filhos)
+  }
+  assert.deepEqual(await Promise.all(filhos), [0, 0])
+  assert.equal(readFileSync(registro, 'utf8'), 'in\nout\n'.repeat(2))
 })

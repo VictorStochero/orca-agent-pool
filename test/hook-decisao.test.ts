@@ -110,6 +110,50 @@ describe('decidir', () => {
       'php artisan migrate --env=local && php artisan db:seed --env=testing',
     )
   })
+  it('opção antes do subcomando não esconde o teste', () => {
+    bloqueados(
+      'php artisan --env=testing test',
+      'php artisan --ansi test',
+      'php artisan --env testing test',
+      'php -d memory_limit=-1 artisan test',
+      'php -dmemory_limit=-1 vendor/bin/pest',
+      './vendor/bin/sail artisan --ansi test',
+      './vendor/bin/sail artisan test',
+      'sail composer test',
+      'composer exec pest',
+      'vendor/bin/paratest -p4',
+      'php vendor/bin/paratest',
+      'composer exec -v -- phpunit',
+      'composer run --timeout=0 test',
+      'composer run-script --timeout 0 test',
+      './artisan migrate --env=testing',
+      'composer --no-interaction test',
+      'composer -d api run test',
+      'php artisan --ansi migrate --env=testing',
+    )
+    livres(
+      'php artisan --ansi migrate',
+      'php artisan --env=testing tinker',
+      'php artisan --env test migrate',
+      'composer --no-interaction install',
+      'composer -d test install',
+      'composer --no-interaction require pestphp/pest',
+      'php -d memory_limit=-1 artisan serve',
+      'php artisan --version',
+      'sail up -d',
+      'sail artisan migrate',
+      'sail composer require pestphp/pest',
+      './artisan migrate',
+      'composer exec pint',
+      'composer run --timeout=0 lint',
+    )
+  })
+
+  it('lerd, herd, valet e sail seguidos do comando de teste contam como teste', () => {
+    bloqueados('lerd test', 'lerd artisan test', 'herd php artisan test', 'valet php vendor/bin/pest', 'herd composer test', 'sail test')
+    livres('lerd artisan migrate', 'lerd composer require pestphp/pest', 'herd composer install', 'herd php -v', 'valet link')
+  })
+
   it('o trecho sugerido preserva o redirecionamento 2>&1', () => {
     assert.equal(decidir({ comando: 'npm test 2>&1 | tail -5' }).trecho, 'npm test 2>&1')
     assert.equal(decidir({ comando: 'cd api && pytest -q &> /dev/null' }).trecho, 'pytest -q &> /dev/null')
