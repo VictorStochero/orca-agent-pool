@@ -20,6 +20,7 @@ import {
   lerInfo,
   pastas,
   publicar,
+  publicarArquivos,
   retirar,
   TravaOcupada,
   tirarTravaMorta,
@@ -505,6 +506,36 @@ test('pool de agentes: reserva sem dispatch recém-mexida, ou com dispatch que n
     assert.equal(await recuperar(p, async () => false), 0)
     assert.equal(existsSync(dir), true)
   }
+})
+
+const semLimite = cfg([conta('a', { vagas: 0 })])
+const donoDe = (p: ReturnType<typeof paths>, vaga: string) => readFileSync(join(p.vagas, vaga, 'dispatch'), 'utf8')
+
+test('conta sem limite: sobra sem dispatch que não sai não segura o índice seguinte', async t => {
+  const p = paths(tmp())
+  prender(t, reserva(p, 60))
+  assert.equal(await pegar(p, semLimite, 'a', 'ctx_1'), 'ok')
+  assert.equal(donoDe(p, 'a.lock2'), 'ctx_1')
+})
+
+test('conta sem limite: reserva vencida que não sai não segura o índice seguinte', async t => {
+  const p = paths(tmp())
+  const dir = reserva(p, 60)
+  writeFileSync(join(dir, 'dispatch'), 'res-x')
+  prender(t, dir)
+  assert.equal(await pegar(p, semLimite, 'a', 'ctx_1'), 'ok')
+  assert.equal(donoDe(p, 'a.lock2'), 'ctx_1')
+})
+
+test('conta sem limite: sobra que completa 5 s entre as duas leituras não segura o índice seguinte', async t => {
+  const p = paths(tmp())
+  const dir = reserva(p, 0)
+  // A vencida de outra conta é removida entre os dois filtros: é aí que a sobra envelhece.
+  const gatilho = join(p.vagas, 'b.lock1')
+  assert.ok(publicarArquivos(gatilho, { dispatch: 'res-y', desde: '1' }))
+  prender(t, gatilho, Number.POSITIVE_INFINITY, () => envelhecer(dir, 60))
+  assert.equal(await pegar(p, semLimite, 'a', 'ctx_1'), 'ok')
+  assert.equal(donoDe(p, 'a.lock2'), 'ctx_1')
 })
 
 test('fila, limite 1: a devolução que falha uma vez é tentada de novo, sem esperar por si', async t => {
