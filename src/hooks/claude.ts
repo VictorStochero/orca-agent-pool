@@ -1,7 +1,8 @@
 import { join } from 'node:path'
 
 /** Ferramenta MCP, de qualquer servidor, com nome de teste (grupo 1) ou de execução de comando. */
-export const TOOL_MCP = /^mcp__.+__(?:((?:run[_-])?tests?)|exec|shell|bash|(?:run|exec|execute)(?:[_-](?:shell|terminal))?[_-](?:command|cmd))$/
+export const TOOL_MCP =
+  /^mcp__.+__(?:((?:run[_-])?tests?)|exec|shell|bash|(?:run|exec|execute)(?:[_-](?:shell|terminal))?[_-](?:command|cmd))$/
 
 export const claude = {
   agente: 'claude',
