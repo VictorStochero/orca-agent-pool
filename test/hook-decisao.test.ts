@@ -149,6 +149,11 @@ describe('decidir', () => {
     )
   })
 
+  it('lerd, herd, valet e sail seguidos do comando de teste contam como teste', () => {
+    bloqueados('lerd test', 'lerd artisan test', 'herd php artisan test', 'valet php vendor/bin/pest', 'herd composer test', 'sail test')
+    livres('lerd artisan migrate', 'lerd composer require pestphp/pest', 'herd composer install', 'herd php -v', 'valet link')
+  })
+
   it('o trecho sugerido preserva o redirecionamento 2>&1', () => {
     assert.equal(decidir({ comando: 'npm test 2>&1 | tail -5' }).trecho, 'npm test 2>&1')
     assert.equal(decidir({ comando: 'cd api && pytest -q &> /dev/null' }).trecho, 'pytest -q &> /dev/null')

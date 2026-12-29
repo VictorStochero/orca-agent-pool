@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { execFileSync, spawn } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -682,156 +682,74 @@ describe('hook', () => {
   })
 })
 
-describe('hook: tools do Lerd', () => {
-  const projeto = (...arquivos: string[]) => {
-    const dir = join(novoHome(), 'proj')
-    mkdirSync(join(dir, 'vendor', 'bin'), { recursive: true })
-    for (const f of arquivos) writeFileSync(join(dir, f), '{}')
-    return dir
-  }
-  const chamar = (cwd: string, tool_name: string, tool_input: unknown, agente = 'claude') =>
-    rodar(novoHome(), ['hook', agente], { cwd, stdin: JSON.stringify({ tool_name, tool_input }) })
-  /** O comando que a mensagem manda rodar. */
-  const sugerido = (mensagem: string) => /por `(.*)` \(se sair/s.exec(mensagem)?.[1] ?? ''
-  /** O que vem depois de `test -- `. */
-  const naFila = (mensagem: string) => sugerido(mensagem).split('" test -- ')[1]
+describe('hook: ferramentas MCP de teste e de execução', () => {
+  const chamar = (tool_name: string, tool_input: unknown, agente = 'claude') =>
+    rodar(novoHome(), ['hook', agente], { stdin: JSON.stringify({ tool_name, tool_input }) })
+  const NA_FILA = /agent-pool(\.cmd)?" test -- <comando de teste>/
 
-  it('test sem argumento e variantes de nome são negados', async () => {
-    const dir = projeto('artisan')
-    for (const nome of ['mcp__lerd__test', 'mcp__plugin_lerd_lerd__test', 'mcp__plugin_x_meu-lerd__test']) {
-      const r = await chamar(dir, nome, {})
+  it('ferramenta de teste de qualquer servidor é negada com a orientação da fila', async () => {
+    for (const nome of ['mcp__qualquer__test', 'mcp__plugin_x_y__run_tests', 'mcp__ci__run-test']) {
+      const r = await chamar(nome, { filter: '--list-tests' })
       assert.equal(r.code, 2, nome)
-      assert.equal(naFila(r.err), 'php artisan test', r.err)
-      assert.ok(!r.err.includes('cd '), r.err)
+      assert.match(r.err, NA_FILA)
+      assert.doesNotMatch(r.err, /Pasta|Arquivo/)
     }
-    for (const nome of ['mcp__outro__test', 'mcp__lerd__logs', 'mcp__lerdx__test']) {
-      assert.equal((await chamar(dir, nome, {})).code, 0, nome)
-    }
+    const r = await chamar('mcp__qualquer__test', { path: '/proj', file: 'tests/A.php' })
+    assert.match(r.err, /Pasta: `\/proj`.*Arquivo: `tests\/A\.php`/)
+    const codex = await chamar('mcp__qualquer__test', {}, 'codex')
+    assert.equal(JSON.parse(codex.out).hookSpecificOutput.permissionDecision, 'deny')
   })
 
-  it('o comando sugerido entrega file e filter intactos ao shell', async t => {
-    if (process.platform === 'win32') return t.skip('sh')
-    const dir = projeto('artisan')
-    const home = novoHome()
-    const falso = join(home, '.agents', 'bin', 'agent-pool')
-    mkdirSync(join(home, '.agents', 'bin'), { recursive: true })
-    writeFileSync(falso, '#!/bin/sh\nfor a in "$@"; do printf "%s\\0" "$a"; done\n', { mode: 0o755 })
-    const file = 'tests/Feature/com espaço/d\'Ávila "x".php'
-    const filter = "it's $(touch furado) `id`; rm x | y && z\nfim"
-    const r = await rodar(home, ['hook', 'claude'], {
-      cwd: dir,
-      stdin: JSON.stringify({ tool_name: 'mcp__lerd__test', tool_input: { file, filter } }),
-    })
-    assert.equal(r.code, 2)
-    const argv = execFileSync('sh', ['-c', sugerido(r.err)], { cwd: dir, encoding: 'utf8' }).split('\0')
-    assert.deepEqual(argv, ['test', '--', 'php', 'artisan', 'test', file, `--filter=${filter}`, ''])
-    assert.equal(existsSync(join(dir, 'furado')), false)
-  })
-
-  it('o hook não recusa o comando que ele mesmo sugeriu', async () => {
-    const dir = projeto('artisan')
-    const r = await chamar(dir, 'mcp__lerd__test', { filter: "it's a; pest" })
-    const colado = await chamar(dir, 'Bash', { command: sugerido(r.err) })
-    assert.deepEqual([colado.code, colado.err], [0, ''])
-  })
-
-  it('test é sempre teste; file e filter vazios ou não string são ignorados', async () => {
-    const dir = projeto('artisan')
-    for (const entrada of [{ filter: '--list-tests' }, { filter: 'vitest list' }, { file: '', filter: 3 }]) {
-      assert.equal((await chamar(dir, 'mcp__lerd__test', entrada)).code, 2, JSON.stringify(entrada))
-    }
-    assert.equal(naFila((await chamar(dir, 'mcp__lerd__test', { file: '', filter: 3 })).err), 'php artisan test')
-  })
-
-  it('path: igual não leva cd; diferente, relativo e inexistente levam', async () => {
-    const dir = projeto('artisan')
-    const pai = join(dir, '..')
-    for (const path of [dir, `${dir}/`, '.']) {
-      assert.ok(!(await chamar(dir, 'mcp__lerd__test', { path })).err.includes('cd '), path)
-    }
-    for (const path of [dir, 'proj']) {
-      const r = await chamar(pai, 'mcp__lerd__test', { path })
-      assert.ok(sugerido(r.err).startsWith(`cd ${dir} && "`), r.err)
-    }
-    const r = await chamar(dir, 'mcp__lerd__test', { path: '/não existe' })
-    assert.equal(r.code, 2)
-    assert.ok(sugerido(r.err).startsWith("cd '/não existe' && "), r.err)
-  })
-
-  it('sem artisan vale o executor do repositório, não artisan', async () => {
-    const com = async (arquivos: string[], entrada = {}) => naFila((await chamar(projeto(...arquivos), 'mcp__lerd__test', entrada)).err)
-    assert.equal(await com(['vendor/bin/pest', 'vendor/bin/phpunit', 'package.json']), 'vendor/bin/pest')
-    assert.equal(await com(['vendor/bin/phpunit', 'package.json'], { filter: 'x' }), 'vendor/bin/phpunit --filter=x')
-    assert.equal(await com(['go.mod'], { filter: 'x' }), 'go test ./...')
-    assert.equal(await com([]), 'vendor/bin/phpunit')
-  })
-
-  it('exec que roda teste é negado com o comando equivalente', async () => {
-    const dir = projeto('artisan')
-    const casos: [Record<string, unknown>, string][] = [
-      [{ action: 'artisan', args: ['test'] }, 'php artisan test'],
-      [{ action: 'artisan', args: ['--env=testing', 'test'] }, 'php artisan --env=testing test'],
-      [{ action: 'artisan', args: ['test', '--filter=a b'] }, "php artisan test '--filter=a b'"],
-      [{ action: 'artisan', args: ['migrate', '--env=testing'] }, 'php artisan migrate --env=testing'],
-      [{ action: 'console', args: ['test'] }, 'php artisan test'],
-      [{ action: 'composer', args: ['test'] }, 'composer test'],
-      [{ action: 'composer', args: ['run', 'test'] }, 'composer run test'],
-      [{ action: 'vendor_run', bin: 'pest' }, 'vendor/bin/pest'],
-      [{ action: 'vendor_run', bin: 'phpunit', args: ['tests/A.php'] }, 'vendor/bin/phpunit tests/A.php'],
-    ]
-    for (const [entrada, comando] of casos) {
-      const r = await chamar(dir, 'mcp__lerd__exec', entrada)
-      assert.equal(r.code, 2, JSON.stringify(entrada))
-      assert.equal(naFila(r.err), comando, r.err)
-    }
-    const outro = await chamar(join(dir, '..'), 'mcp__lerd__exec', { action: 'artisan', args: ['test'], path: 'proj' })
-    assert.ok(sugerido(outro.err).startsWith(`cd ${dir} && "`), outro.err)
-  })
-
-  it('exec que não é teste passa, e entrada malformada libera', async () => {
-    const dir = projeto('artisan')
+  it('ferramenta de execução com comando de teste, em texto ou em lista, é negada', async () => {
     for (const entrada of [
-      { action: 'artisan', args: ['migrate'] },
-      { action: 'artisan', args: ['tinker', "--execute=echo 'php artisan test'; $x"] },
-      { action: 'artisan', args: ['test', '--list-tests'] },
-      { action: 'artisan' },
-      { action: 'artisan', args: [] },
-      { action: 'artisan', args: 'test' },
-      { action: 'artisan', args: ['test', 1] },
-      { action: 'composer', args: ['install'] },
-      { action: 'composer', args: ['require', 'pestphp/pest'] },
-      { action: 'vendor_run', bin: 'pint' },
-      { action: 'vendor_run', bin: 'phpstan', args: ['analyse', 'tests'] },
-      { action: 'vendor_run' },
-      { action: 'vendor_bins' },
-      { action: 'commands_run', name: 'test' },
-      { action: 'command_add', name: 't', command: 'php artisan test' },
-      { action: 'outra', args: ['test'] },
-      {},
+      { command: 'php artisan test' },
+      { cmd: 'cd api && npm test' },
+      { command: 'pytest', args: ['-q'] },
+      { command: ['bash', '-lc', 'npm test'] },
+      { args: ['php', 'artisan', 'test'] },
+      { action: 'artisan', args: ['test', '--filter=a b'] },
+      { action: 'composer', args: ['run', 'test'] },
+      { action: 'vendor_run', bin: 'pest' },
     ]) {
-      const r = await chamar(dir, 'mcp__lerd__exec', entrada)
+      const r = await chamar('mcp__srv__exec', entrada)
+      assert.equal(r.code, 2, JSON.stringify(entrada))
+      assert.match(r.err, NA_FILA)
+    }
+  })
+
+  it('migração, instalação, consulta de pacote e entrada sem comando legível passam', async () => {
+    for (const entrada of [
+      { command: 'php artisan migrate' },
+      { action: 'artisan', args: ['migrate'] },
+      { command: 'composer require pestphp/pest' },
+      { command: 'npm view jest' },
+      { action: 'composer', args: ['show', 'phpunit/phpunit'] },
+      { action: 'artisan', args: ['tinker', "--execute=echo 'a'; php artisan test"] },
+      {},
+      { action: 'artisan' },
+      { command: '' },
+      { command: 3 },
+      { args: ['test', 1] },
+      { outro: 'npm test' },
+      'npm test',
+      null,
+    ]) {
+      const r = await chamar('mcp__srv__exec', entrada)
       assert.deepEqual([r.code, r.err], [0, ''], JSON.stringify(entrada))
     }
-    assert.equal((await chamar(projeto(), 'mcp__lerd__exec', { action: 'console', args: ['test'] })).code, 0)
-    assert.equal((await rodar(novoHome(), ['hook', 'claude'], { stdin: '{"tool_name":"mcp__lerd__exec"}' })).code, 0)
+    assert.equal((await rodar(novoHome(), ['hook', 'claude'], { stdin: '{"tool_name":"mcp__srv__exec"}' })).code, 0)
   })
 
-  it('a proteção de configuração vale no exec, mesmo com apóstrofo no argumento', async () => {
+  it('a proteção de configuração vale na ferramenta de execução, com a pasta da chamada', async () => {
     const home = novoHome()
-    const alvo = join(home, '.claude', 'settings.json')
     const r = await rodar(home, ['hook', 'claude'], {
       stdin: JSON.stringify({
-        tool_name: 'mcp__lerd__exec',
-        tool_input: { action: 'artisan', args: ['tinker', `--execute=file_put_contents('${alvo}', "it's")`] },
+        tool_name: 'mcp__srv__run_command',
+        tool_input: { command: 'echo {} > settings.json', cwd: join(home, '.claude') },
       }),
     })
     assert.equal(r.code, 2)
     assert.match(r.err, /arquivo protegido/)
-  })
-
-  it('Codex recebe a mesma regra em JSON', async () => {
-    const r = await chamar(projeto('artisan'), 'mcp__lerd__test', {}, 'codex')
-    assert.equal(JSON.parse(r.out).hookSpecificOutput.permissionDecision, 'deny')
   })
 })
 

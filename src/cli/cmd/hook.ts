@@ -1,12 +1,10 @@
-import { existsSync } from 'node:fs'
-import { basename, join, resolve } from 'node:path'
+import { resolve } from 'node:path'
 import { carregar } from '../../core/config.ts'
-import { detectarExecutor } from '../../core/fila/executores.ts'
-import { decidir, decidirArquivo } from '../../core/hook/decisao.ts'
+import { type Decisao, decidir, decidirArquivo } from '../../core/hook/decisao.ts'
 import { caminhoLancador } from '../../core/lancador.ts'
 import { expandirHome } from '../../core/paths.ts'
 import { temReservaViva } from '../../core/pool/vagas.ts'
-import { TOOL_LERD } from '../../hooks/claude.ts'
+import { TOOL_MCP } from '../../hooks/claude.ts'
 import { type Ctx, caminhos, Uso } from '../ctx.ts'
 import { textosPara } from '../textos.ts'
 
@@ -80,52 +78,24 @@ export function arquivosEditadosDe(entrada: unknown): string[] {
   return []
 }
 
-const simples = /^[\w@%+=:,./-]+$/
-/** Aspas POSIX para o comando que o agente vai copiar; o apóstrofo vai em `"'"`, que o `decidir` também lê. */
-const aspas = (s: string): string => (simples.test(s) ? s : `'${s.replace(/'/g, `'"'"'`)}'`)
-/** Para o `decidir`: o apóstrofo vira aspas duplas e nada sai de dentro das simples. */
-const aspasParaDecidir = (s: string): string => (simples.test(s) ? s : `'${s.replace(/'/g, '"')}'`)
-const texto = (v: unknown): v is string => typeof v === 'string' && v !== ''
-
-/** O `mcp__lerd__test` roda PHPUnit/Pest; sem artisan vale o que o repositório tem. */
-function comandoDeTeste(dir: string, file: unknown, filter: unknown): string[] {
-  const tem = (f: string) => existsSync(join(dir, f))
-  let base = tem('artisan') ? ['php', 'artisan', 'test'] : ['vendor/bin/pest', 'vendor/bin/phpunit'].filter(tem).slice(0, 1)
-  let php = true
-  if (!base.length) {
-    let executor = null
-    try {
-      executor = detectarExecutor(dir)
-    } catch {} // `path` inexistente: o teste continua negado
-    php = !executor
-    base = executor?.comando ?? ['vendor/bin/phpunit']
-  }
-  return [...base, ...(texto(file) ? [file] : []), ...(php && texto(filter) ? [`--filter=${filter}`] : [])]
+const texto = (v: unknown): string => (typeof v === 'string' ? v : '')
+/** Lista vira linha de comando; o apóstrofo vira aspas duplas para nada sair de dentro das simples. */
+const linha = (v: unknown): string => {
+  if (!Array.isArray(v) || !v.every(a => typeof a === 'string')) return texto(v)
+  return v.map(a => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, '"')}'`)).join(' ')
 }
 
-/** Chamada MCP do Lerd como comando de terminal, para o mesmo `decidir`; null = nada a analisar. */
-function chamadaLerd(entrada: EntradaHook, cwd: string, home: string) {
-  const tool = TOOL_LERD.exec(entrada?.tool_name ?? '')?.[1]
-  if (!tool) return null
+/** Ferramenta MCP de teste ou de execução: o comando pedido como texto, a pasta e o arquivo; null = outra ferramenta. */
+function chamadaMcp(entrada: EntradaHook) {
+  const nome = TOOL_MCP.exec(entrada?.tool_name ?? '')
+  if (!nome) return null
   const e = entrada?.tool_input ?? {}
-  const dir = texto(e.path) ? resolve(cwd, expandirHome(e.path, home)) : cwd
-  const cd = dir === resolve(cwd) ? '' : `cd ${aspas(dir)} && `
-  const montar = (argv: string[], paraDecidir = argv) => ({
-    dir,
-    comando: paraDecidir.map(aspasParaDecidir).join(' '),
-    cd,
-    sugestao: argv.map(aspas).join(' '),
-  })
-  // `test` é sempre teste: file e filter ficam fora da decisão para um `--list-tests` no filtro não liberar a suíte.
-  if (tool === 'test') return montar(comandoDeTeste(dir, e.file, e.filter), ['php', 'artisan', 'test'])
-
-  const args = e.args ?? []
-  if (!Array.isArray(args) || !args.every(a => typeof a === 'string')) return null
-  if (e.action === 'artisan') return montar(['php', 'artisan', ...args])
-  if (e.action === 'console') return montar(['php', existsSync(join(dir, 'artisan')) ? 'artisan' : 'bin/console', ...args])
-  if (e.action === 'composer') return montar(['composer', ...args])
-  if (e.action === 'vendor_run' && texto(e.bin)) return montar([`vendor/bin/${basename(e.bin)}`, ...args])
-  return null
+  return {
+    teste: nome[1] !== undefined,
+    comando: [linha(e.command ?? e.cmd ?? e.bin ?? e.action), linha(e.args)].filter(Boolean).join(' '),
+    pasta: texto(e.path) || texto(e.cwd),
+    arquivo: texto(e.file),
+  }
 }
 
 function responderNegado(ctx: Ctx, agente: 'claude' | 'codex' | 'antigravity' | 'gemini', mensagem: string): number {
@@ -170,16 +140,19 @@ export async function hook(ctx: Ctx, args: string[]): Promise<number> {
     }
   }
 
-  const lerd = chamadaLerd(entrada, ctx.cwd, ctx.home)
-  const comando = lerd?.comando ?? comandoDe(entrada)
+  const mcp = chamadaMcp(entrada)
+  const comando = mcp ? mcp.comando : comandoDe(entrada)
   if (comando !== null) {
-    const d = decidir({
-      comando,
-      reservaViva: temReservaViva(p, ctx.agora()),
-      home: ctx.home,
-      configDirs,
-      cwd: lerd?.dir ?? cwdDe(entrada, ctx.cwd, ctx.home),
-    })
+    // Ferramenta de teste é teste pelo nome: nada nos argumentos libera a suíte.
+    const d: Decisao = mcp?.teste
+      ? { permitir: false, motivo: 'teste' }
+      : decidir({
+          comando,
+          reservaViva: temReservaViva(p, ctx.agora()),
+          home: ctx.home,
+          configDirs,
+          cwd: mcp?.pasta ? resolve(ctx.cwd, expandirHome(mcp.pasta, ctx.home)) : cwdDe(entrada, ctx.cwd, ctx.home),
+        })
     if (!d.permitir) {
       // O lançador não está no PATH dos agentes: a sugestão usa o caminho absoluto.
       const lancador = caminhoLancador(p.bin).replace(/\\/g, '/')
@@ -192,7 +165,9 @@ export async function hook(ctx: Ctx, args: string[]): Promise<number> {
             ? t.hookConfigNegada
             : d.motivo === 'arquivo'
               ? t.hookArquivoProtegido(d.trecho ?? comando)
-              : t.hookNegado(lancador, lerd?.sugestao ?? d.trecho ?? comando, `${lerd?.cd ?? ''}${prefixo}`)
+              : mcp
+                ? t.hookTesteMcp(lancador, mcp.pasta, mcp.arquivo, prefixo)
+                : t.hookNegado(lancador, d.trecho ?? comando, prefixo)
       return responderNegado(ctx, agente, mensagem)
     }
   }

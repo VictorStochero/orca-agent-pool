@@ -308,7 +308,7 @@ function ehTeste(t: string[]): boolean {
   // Invólucros de container: o teste está em algum sufixo (`docker compose exec app php artisan test`).
   if (['docker', 'docker-compose', 'podman', 'ddev'].includes(programa)) return args.some((_, k) => ehTeste(args.slice(k)))
   if (['npm', 'pnpm'].includes(programa) && args[0] === 't') return true
-  if (programa === 'sail') return args[0] === 'test' || args[0] === 'pest' || ehTeste(args)
+  if (['sail', 'lerd', 'herd', 'valet'].includes(programa)) return args[0] === 'test' || args[0] === 'pest' || ehTeste(args)
   if (programa === 'composer') {
     const [sub = '', ...resto] = semOpcoes(args)
     if (sub === 'exec') return ehTeste(semOpcoes(resto))

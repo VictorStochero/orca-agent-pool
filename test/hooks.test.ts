@@ -196,7 +196,7 @@ test('o modo do arquivo do agente é preservado ao instalar e remover', t => {
   assert.equal(statSync(arq).mode & 0o777, 0o600)
 })
 
-test('claude: matcher casa as ferramentas de antes e test/exec do Lerd, e nada parecido', () => {
+test('claude: matcher casa as ferramentas de antes e as MCP de teste ou de execução de comando, e nada de outro assunto', () => {
   // Matcher com metacaractere é regex sem âncora (docs de hooks do Claude Code).
   const m = new RegExp(claude.grupo(LAN).matcher)
   for (const n of [
@@ -204,11 +204,18 @@ test('claude: matcher casa as ferramentas de antes e test/exec do Lerd, e nada p
     'PowerShell',
     'Edit',
     'Write',
-    'mcp__lerd__test',
-    'mcp__lerd__exec',
-    'mcp__plugin_lerd_lerd__test',
-    'mcp__plugin_dev-lerd_server__exec',
-    'mcp__plugin_x_lerd__test',
+    'mcp__srv__test',
+    'mcp__srv__tests',
+    'mcp__plugin_x_y__run_tests',
+    'mcp__srv__run-test',
+    'mcp__srv__exec',
+    'mcp__srv__shell',
+    'mcp__srv__bash',
+    'mcp__srv__exec_command',
+    'mcp__srv__execute_command',
+    'mcp__srv__run_command',
+    'mcp__srv__run_shell_command',
+    'mcp__srv__run_terminal_cmd',
   ])
     assert.equal(m.test(n), true, n)
   for (const n of [
@@ -216,12 +223,16 @@ test('claude: matcher casa as ferramentas de antes e test/exec do Lerd, e nada p
     'BashOutput',
     'TodoWrite',
     'Read',
-    'mcp__outro__test',
-    'mcp__lerd__logs',
-    'mcp__lerd__tests',
-    'mcp__lerdx__test',
-    'mcp__plugin_x_outro__exec',
-    'xmcp__lerd__test',
+    'mcp__claude_ai_Gmail__send_message',
+    'mcp__claude_ai_Notion__notion-search',
+    'mcp__srv__db',
+    'mcp__srv__execute_sql',
+    'mcp__srv__run_query',
+    'mcp__srv__list_tests',
+    'mcp__srv__create_test',
+    'mcp__srv__test_connection',
+    'mcp__test__list',
+    'xmcp__srv__test',
   ])
     assert.equal(m.test(n), false, n)
 })
