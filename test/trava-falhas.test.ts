@@ -581,7 +581,7 @@ test('índice retomado depois de devolução pela metade não é apagado pela no
 }, async t => {
   const p = paths(tmp())
   const dir = join(p.fila, 'global', '1')
-  // Duas tentativas falham depois de apagar o info.json: a pasta fica vazia e o rename da publicação cai sobre ela.
+  // A remoção falha depois de apagar o info.json (até 2 vezes): a pasta fica vazia e o rename da publicação cai sobre ela.
   prender(t, dir, 2, () => fs.rmSync(join(dir, 'info.json'), { force: true }))
   let leituras = 0
   const code = await naFila(p, {
@@ -598,4 +598,41 @@ test('devolução pela metade com o índice já de outro: a nova tentativa não 
   prender(t, dir, 1, () => writeFileSync(join(dir, 'info.json'), JSON.stringify({ ...lerInfo(dir), pid: process.ppid })))
   assert.equal(await naFila(p), 0)
   assert.equal(lerInfo(dir)?.pid, process.ppid)
+})
+
+/** A primeira tentativa de tirar `dir` falha e a leitura seguinte do `info.json`, uma vez, também. */
+function prenderEFalharLeitura(t: TestContext, dir: string, aoFalhar = () => {}) {
+  let falharLeitura = false
+  prender(t, dir, 1, () => {
+    aoFalhar()
+    falharLeitura = true
+  })
+  trocarFs(t, 'readFileSync', original => (arquivo: string, opcoes: BufferEncoding) => {
+    if (falharLeitura && arquivo === join(dir, 'info.json')) {
+      falharLeitura = false
+      throw preso()
+    }
+    return original(arquivo, opcoes)
+  })
+}
+
+test('índice já de outro e leitura que falha uma vez: a vaga dele não é apagada', async t => {
+  const p = paths(tmp())
+  const dir = join(p.fila, 'global', '1')
+  prenderEFalharLeitura(t, dir, () => writeFileSync(join(dir, 'info.json'), JSON.stringify({ ...lerInfo(dir), pid: process.ppid })))
+  assert.equal(await naFila(p), 0)
+  assert.equal(lerInfo(dir)?.pid, process.ppid)
+})
+
+test('presa própria ilegível por um instante continua presa e sai na volta seguinte', async t => {
+  const p = paths(tmp())
+  prenderEFalharLeitura(t, join(p.fila, 'global', '1'))
+  let leituras = 0
+  // O modo muda (devolve a vaga global) e volta. Sem `aquecer`, que também lê o info.json e gastaria a falha.
+  const code = await naFila(p, {
+    aquecer: async () => {},
+    lerConfig: () => (++leituras === 2 ? { ...fila, modo: 'projeto' } : fila),
+  })
+  assert.equal(code, 0)
+  assert.deepEqual(pastas(join(p.fila, 'global')), [])
 })

@@ -1,4 +1,5 @@
 import type { ChildProcess } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { constants } from 'node:os'
 import { join } from 'node:path'
 import { lancar, separarAtribuicoes } from '../executavel.ts'
@@ -179,9 +180,12 @@ export async function rodarNaFila(o: OpcoesRodar): Promise<number> {
 
   const insistir = () => {
     for (const v of presas.splice(0)) {
-      const dono = lerInfo(join(v.base, String(v.vaga)))?.pid
-      // Com o pid de outro, a minha já saiu.
-      if (dono === undefined || dono === process.pid) devolver(v)
+      const dir = join(v.base, String(v.vaga))
+      const dono = lerInfo(dir)?.pid
+      // Só apaga com o próprio pid lido. Ilegível pode já ser de outro: fica na lista (a própria sai pelo prazo de `emUso`).
+      // Pasta que sumiu ou com o pid de outro: esquece.
+      if (dono === process.pid) devolver(v)
+      else if (dono === undefined && existsSync(dir)) presas.push(v)
     }
   }
 
