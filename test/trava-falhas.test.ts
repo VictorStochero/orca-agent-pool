@@ -551,6 +551,22 @@ for (const [nome, config] of [
   })
 }
 
+for (const [nome, config] of [
+  ['conta com vagas 2', cfg([conta('a', { vagas: 2 })])],
+  ['conta sem limite com teto 2', cfg([conta('a', { vagas: 0 })], { teto: 2 })],
+] as const) {
+  test(`${nome}: a gravação da reserva que falha uma vez tenta o índice seguinte`, async t => {
+    const p = paths(tmp())
+    let falhas = 0
+    trocarFs(t, 'renameSync', original => (de: string, para: string) => {
+      if (para === join(p.vagas, 'a.lock1') && !falhas++) throw preso()
+      return original(de, para)
+    })
+    assert.equal(await pegar(p, config, 'a', 'ctx_1'), 'ok')
+    assert.equal(donoDe(p, 'a.lock2'), 'ctx_1')
+  })
+}
+
 test('sem sobra: cheia dá cheio, e o buraco no índice 1 é o usado', async () => {
   const p = paths(tmp())
   const duas = cfg([conta('a', { vagas: 2 })])
