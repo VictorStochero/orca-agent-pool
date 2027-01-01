@@ -79,11 +79,19 @@ export async function detectar(orca: OrcaCli, pathEnv: string): Promise<Detectad
 export function sincronizarDetectadas(c: Config, d: Detectada[]): Config {
   const contas = [...c.pool.contas]
   for (const detectada of d) {
-    // Conta manual sem pasta nem comando próprios é a mesma do perfil padrão que o Orca detecta.
+    // O perfil padrão alterna de nome conforme a resposta do Orca, mas continua sendo a mesma conta.
+    const nomesPadrao = [detectada.agente, `${detectada.agente}-padrao`]
     const mesmaPadrao =
       !detectada.gerenciada &&
-      contas.some(conta => conta.origem === 'manual' && conta.agente === detectada.agente && !conta.config && !conta.comando)
-    if (mesmaPadrao || contas.some(conta => conta.nome === detectada.nome) || c.pool.ignoradas?.includes(detectada.nome)) continue
+      contas.some(
+        conta =>
+          conta.agente === detectada.agente &&
+          !conta.config &&
+          !conta.comando &&
+          (conta.origem === 'manual' || nomesPadrao.includes(conta.nome)),
+      )
+    const ignorada = c.pool.ignoradas?.some(nome => nome === detectada.nome || (!detectada.gerenciada && nomesPadrao.includes(nome)))
+    if (mesmaPadrao || contas.some(conta => conta.nome === detectada.nome) || ignorada) continue
     const agente = CATALOGO.find(a => a.id === detectada.agente)
     if (!agente) continue
     // Entra desativada: só recebe trabalho (e gasta cota) depois que o usuário a ativa no painel.

@@ -3,6 +3,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { PADRAO } from '../src/core/config.ts'
 import { detectar, sincronizarDetectadas } from '../src/core/deteccao.ts'
 import type { Config } from '../src/core/tipos.ts'
 
@@ -203,4 +204,136 @@ test('conta gerenciada do Orca entra só como medida, sem papel de trabalho; a p
   )
   assert.deepEqual(c.pool.contas.find(x => x.nome === 'claude-abcdef12')!.papeis, [])
   assert.ok(c.pool.contas.find(x => x.nome === 'claude-padrao')!.papeis.includes('escritor'))
+})
+
+for (const agente of ['claude', 'codex']) {
+  for (const [salvo, detectado] of [
+    [`${agente}-padrao`, agente],
+    [agente, `${agente}-padrao`],
+  ]) {
+    test(`${salvo} preserva seus ajustes e posição quando a detecção devolve ${detectado}`, () => {
+      const c = sincronizarDetectadas(structuredClone(PADRAO), [
+        { nome: 'outra', agente: 'gemini', rotulo: 'Outra' },
+        { nome: salvo, agente, rotulo: 'Padrão' },
+      ])
+      Object.assign(c.pool.contas[1], { vagas: 4, peso: 7, papeis: ['revisor'], ativo: true })
+      const anterior = structuredClone(c)
+      const nova = sincronizarDetectadas(c, [{ nome: detectado, agente, rotulo: 'Padrão' }])
+      assert.deepEqual(nova, anterior)
+      assert.deepEqual(c, anterior)
+      assert.equal(nova.pool.contas[1], c.pool.contas[1])
+    })
+
+    test(`remover ${salvo} também ignora ${detectado}`, async () => {
+      const { aplicar } = await import('../src/core/config-chaves.ts')
+      const c = sincronizarDetectadas(structuredClone(PADRAO), [{ nome: salvo, agente, rotulo: 'Padrão' }])
+      const removida = aplicar(c, { [`conta.${salvo}.remover`]: '1' })
+      assert.deepEqual(removida.pool.ignoradas, [salvo])
+      assert.deepEqual(sincronizarDetectadas(removida, [{ nome: detectado, agente, rotulo: 'Padrão' }]), removida)
+    })
+  }
+
+  for (const primeiroComOrca of [true, false]) {
+    test(`${agente} alterna vários ciclos com e sem Orca começando ${primeiroComOrca ? 'com' : 'sem'} resposta`, async () => {
+      const home = mkdtempSync(join(tmpdir(), 'detecta-'))
+      try {
+        const exe = join(home, process.platform === 'win32' ? `${agente}.cmd` : agente)
+        writeFileSync(exe, '')
+        chmodSync(exe, 0o755)
+        let c = structuredClone(PADRAO)
+        let primeira: Config | undefined
+        for (const comOrca of [primeiroComOrca, !primeiroComOrca, primeiroComOrca, !primeiroComOrca]) {
+          const d = await detectar(
+            {
+              run: async () => {
+                if (!comOrca) throw new Error('Orca indisponível')
+                return {
+                  code: 0,
+                  stderr: '',
+                  stdout: JSON.stringify({
+                    ok: true,
+                    result: { [agente]: { accounts: [], activeAccountId: null, systemDefault: { hasAuth: true } } },
+                  }),
+                }
+              },
+            },
+            home,
+          )
+          assert.deepEqual(
+            d.map(x => x.nome),
+            [comOrca ? `${agente}-padrao` : agente],
+          )
+          c = sincronizarDetectadas(c, d)
+          primeira ??= structuredClone(c)
+          assert.deepEqual(c, primeira)
+          assert.equal(c.pool.contas.length, 1)
+        }
+      } finally {
+        rmSync(home, { recursive: true, force: true })
+      }
+    })
+  }
+}
+
+for (const { nome, origem, config, comando } of [
+  { nome: 'claude-dpc', origem: 'manual', config: '/home/x/.claude-dpc', comando: null },
+  { nome: 'claude-padrao', origem: 'orca', config: '/home/x/.claude-dpc', comando: null },
+  { nome: 'claude-padrao', origem: 'orca', config: null, comando: 'claude-work' },
+] as const) {
+  test(`padrão entra ao lado de ${nome} de origem ${origem} com ${config ? 'pasta própria' : 'comando próprio'}`, () => {
+    const c = sincronizarDetectadas(structuredClone(PADRAO), [{ nome, agente: 'claude', rotulo: 'Outra' }])
+    Object.assign(c.pool.contas[0], { origem, config, comando })
+    const anterior = structuredClone(c.pool.contas[0])
+    const nova = sincronizarDetectadas(c, [{ nome: 'claude', agente: 'claude', rotulo: 'Padrão' }])
+    assert.deepEqual(
+      nova.pool.contas.map(x => x.nome),
+      [nome, 'claude'],
+    )
+    assert.deepEqual(nova.pool.contas[0], anterior)
+  })
+}
+
+test('gerenciada e padrão entram independentemente da ordem e ignorar a padrão não impede gerenciada', () => {
+  const padrao = { nome: 'codex-padrao', agente: 'codex', rotulo: 'Padrão' }
+  const gerenciada = { nome: 'codex-abcd1234', agente: 'codex', rotulo: 'Equipe', gerenciada: true }
+  for (const [primeira, segunda] of [
+    [gerenciada, padrao],
+    [padrao, gerenciada],
+  ]) {
+    const c = sincronizarDetectadas(structuredClone(PADRAO), [primeira])
+    const nova = sincronizarDetectadas(c, [segunda, primeira, segunda])
+    assert.deepEqual(
+      nova.pool.contas.map(x => x.nome),
+      [primeira.nome, segunda.nome],
+    )
+    assert.deepEqual(nova.pool.contas.find(x => x.nome === gerenciada.nome)!.papeis, [])
+  }
+  for (const ignorada of ['codex', 'codex-padrao']) {
+    const c = structuredClone(PADRAO)
+    c.pool.ignoradas = [ignorada]
+    assert.deepEqual(
+      sincronizarDetectadas(c, [gerenciada]).pool.contas.map(x => x.nome),
+      ['codex-abcd1234'],
+    )
+  }
+  const c = structuredClone(PADRAO)
+  c.pool.ignoradas = ['codex-abcd1234']
+  assert.deepEqual(
+    sincronizarDetectadas(c, [gerenciada, padrao]).pool.contas.map(x => x.nome),
+    ['codex-padrao'],
+  )
+})
+
+test('duplicatas existentes ficam intactas ao detectar os dois nomes novamente', () => {
+  const c = sincronizarDetectadas(structuredClone(PADRAO), [{ nome: 'claude-padrao', agente: 'claude', rotulo: 'Padrão' }])
+  c.pool.contas.push({ ...c.pool.contas[0], nome: 'claude', vagas: 3, peso: 8, papeis: ['revisor'], ativo: true })
+  const anterior = structuredClone(c)
+  assert.deepEqual(
+    sincronizarDetectadas(c, [
+      { nome: 'claude', agente: 'claude', rotulo: 'Local' },
+      { nome: 'claude-padrao', agente: 'claude', rotulo: 'Padrão' },
+    ]),
+    anterior,
+  )
+  assert.deepEqual(c, anterior)
 })
