@@ -3,6 +3,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { PADRAO } from '../src/core/config.ts'
 import { detectar, sincronizarDetectadas } from '../src/core/deteccao.ts'
 import type { Config } from '../src/core/tipos.ts'
 
@@ -205,21 +206,13 @@ test('conta gerenciada do Orca entra só como medida, sem papel de trabalho; a p
   assert.ok(c.pool.contas.find(x => x.nome === 'claude-padrao')!.papeis.includes('escritor'))
 })
 
-function configComContas(): Config {
-  return {
-    versao: 1,
-    pool: { teto: 0, ramMinGb: 0, escolha: 'ritmo', contas: [] },
-    fila: { modo: 'banco', vagas: 2, vagasPorProjeto: 1, teto: 3, processos: 8, esperaMaxS: 300 },
-  }
-}
-
 for (const agente of ['claude', 'codex']) {
   for (const [salvo, detectado] of [
     [`${agente}-padrao`, agente],
     [agente, `${agente}-padrao`],
   ]) {
     test(`${salvo} preserva seus ajustes e posição quando a detecção devolve ${detectado}`, () => {
-      const c = sincronizarDetectadas(configComContas(), [
+      const c = sincronizarDetectadas(structuredClone(PADRAO), [
         { nome: 'outra', agente: 'gemini', rotulo: 'Outra' },
         { nome: salvo, agente, rotulo: 'Padrão' },
       ])
@@ -233,7 +226,7 @@ for (const agente of ['claude', 'codex']) {
 
     test(`remover ${salvo} pelo painel também ignora ${detectado}`, async () => {
       const { aplicar } = await import('../src/core/config-chaves.ts')
-      const c = sincronizarDetectadas(configComContas(), [{ nome: salvo, agente, rotulo: 'Padrão' }])
+      const c = sincronizarDetectadas(structuredClone(PADRAO), [{ nome: salvo, agente, rotulo: 'Padrão' }])
       const removida = aplicar(c, { [`conta.${salvo}.remover`]: '1' })
       assert.deepEqual(removida.pool.ignoradas, [salvo])
       assert.deepEqual(sincronizarDetectadas(removida, [{ nome: detectado, agente, rotulo: 'Padrão' }]), removida)
@@ -247,7 +240,7 @@ for (const agente of ['claude', 'codex']) {
         const exe = join(home, process.platform === 'win32' ? `${agente}.cmd` : agente)
         writeFileSync(exe, '')
         chmodSync(exe, 0o755)
-        let c = configComContas()
+        let c = structuredClone(PADRAO)
         let primeira: Config | undefined
         for (const comOrca of [primeiroComOrca, !primeiroComOrca, primeiroComOrca, !primeiroComOrca]) {
           const d = await detectar(
@@ -288,7 +281,7 @@ for (const { nome, origem, config, comando } of [
   { nome: 'claude-padrao', origem: 'orca', config: null, comando: 'claude-work' },
 ] as const) {
   test(`padrão entra ao lado de ${nome} de origem ${origem} com ${config ? 'pasta própria' : 'comando próprio'}`, () => {
-    const c = sincronizarDetectadas(configComContas(), [{ nome, agente: 'claude', rotulo: 'Outra' }])
+    const c = sincronizarDetectadas(structuredClone(PADRAO), [{ nome, agente: 'claude', rotulo: 'Outra' }])
     Object.assign(c.pool.contas[0], { origem, config, comando })
     const anterior = structuredClone(c.pool.contas[0])
     const nova = sincronizarDetectadas(c, [{ nome: 'claude', agente: 'claude', rotulo: 'Padrão' }])
@@ -307,7 +300,7 @@ test('gerenciada e padrão entram independentemente da ordem e ignorar a padrão
     [gerenciada, padrao],
     [padrao, gerenciada],
   ]) {
-    const c = sincronizarDetectadas(configComContas(), [primeira])
+    const c = sincronizarDetectadas(structuredClone(PADRAO), [primeira])
     const nova = sincronizarDetectadas(c, [segunda, primeira, segunda])
     assert.deepEqual(
       nova.pool.contas.map(x => x.nome),
@@ -316,14 +309,14 @@ test('gerenciada e padrão entram independentemente da ordem e ignorar a padrão
     assert.deepEqual(nova.pool.contas.find(x => x.nome === gerenciada.nome)!.papeis, [])
   }
   for (const ignorada of ['codex', 'codex-padrao']) {
-    const c = configComContas()
+    const c = structuredClone(PADRAO)
     c.pool.ignoradas = [ignorada]
     assert.deepEqual(
       sincronizarDetectadas(c, [gerenciada]).pool.contas.map(x => x.nome),
       ['codex-abcd1234'],
     )
   }
-  const c = configComContas()
+  const c = structuredClone(PADRAO)
   c.pool.ignoradas = ['codex-abcd1234']
   assert.deepEqual(
     sincronizarDetectadas(c, [gerenciada, padrao]).pool.contas.map(x => x.nome),
@@ -332,7 +325,7 @@ test('gerenciada e padrão entram independentemente da ordem e ignorar a padrão
 })
 
 test('duplicatas existentes ficam intactas ao detectar os dois nomes novamente', () => {
-  const c = sincronizarDetectadas(configComContas(), [{ nome: 'claude-padrao', agente: 'claude', rotulo: 'Padrão' }])
+  const c = sincronizarDetectadas(structuredClone(PADRAO), [{ nome: 'claude-padrao', agente: 'claude', rotulo: 'Padrão' }])
   c.pool.contas.push({ ...c.pool.contas[0], nome: 'claude', vagas: 3, peso: 8, papeis: ['revisor'], ativo: true })
   const anterior = structuredClone(c)
   assert.deepEqual(
