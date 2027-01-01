@@ -224,7 +224,7 @@ for (const agente of ['claude', 'codex']) {
       assert.equal(nova.pool.contas[1], c.pool.contas[1])
     })
 
-    test(`remover ${salvo} pelo painel também ignora ${detectado}`, async () => {
+    test(`remover ${salvo} também ignora ${detectado}`, async () => {
       const { aplicar } = await import('../src/core/config-chaves.ts')
       const c = sincronizarDetectadas(structuredClone(PADRAO), [{ nome: salvo, agente, rotulo: 'Padrão' }])
       const removida = aplicar(c, { [`conta.${salvo}.remover`]: '1' })
